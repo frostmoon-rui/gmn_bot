@@ -137,7 +137,7 @@ def _player_login_status(page, context):
 
     page.on('requestfailed', observe_failure)
     page.on('response', observe_response)
-    response = page.goto(QQ_PLAYER_PAGE, wait_until='load', timeout=12000)
+    response = page.goto(QQ_PLAYER_PAGE, wait_until='domcontentloaded', timeout=18000)
     if not response or not response.ok or not QQ_PLAYER_URL.fullmatch(page.url):
         return 'unknown'
 
