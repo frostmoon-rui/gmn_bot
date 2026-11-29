@@ -112,6 +112,72 @@ def qqmusic_profile():
     return Path(local, 'GMN-Bot/qqmusic-automation/profile') if local else None
 
 
+QQ_PLAYER_PAGE = 'https://y.qq.com/n/ryqq_v2/player'
+QQ_LOGIN_LABEL = re.compile(r'^(?:\u767b\u5f55|log in|sign in)$', re.I)
+QQ_AUTH_COOKIES = {'uin', 'skey', 'p_skey', 'qqmusic_key', 'qm_keyst', 'music_key'}
+
+
+def _player_login_status(page, context):
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+
+    failed = False
+
+    def auth_request(url):
+        return urlsplit(url).hostname in {'y.qq.com', 'u.y.qq.com', 'c.y.qq.com', 'ptlogin2.qq.com'}
+
+    def observe_failure(request):
+        nonlocal failed
+        if request.failure != 'net::ERR_ABORTED' and auth_request(request.url):
+            failed = True
+
+    def observe_response(response):
+        nonlocal failed
+        if response.status >= 429 and auth_request(response.url):
+            failed = True
+
+    page.on('requestfailed', observe_failure)
+    page.on('response', observe_response)
+    response = page.goto(QQ_PLAYER_PAGE, wait_until='load', timeout=12000)
+    if not response or not response.ok or not QQ_PLAYER_URL.fullmatch(page.url):
+        return 'unknown'
+
+    header = page.locator('.mod_player_login')
+    avatar = header.locator('img.player_login__cover')
+    try:
+        avatar.first.wait_for(state='visible', timeout=3500)
+    except BrowserTimeout:
+        cookies = context.cookies([QQ_PLAYER_PAGE])
+        has_session = any(cookie['name'] in QQ_AUTH_COOKIES and cookie.get('value') for cookie in cookies)
+        if not failed and not has_session and header.get_by_text(QQ_LOGIN_LABEL).filter(visible=True).count() == 1:
+            return 'signed_out'
+        return 'unknown'
+    return 'signed_in'
+
+
+def check_qqmusic_login():
+    """Check the dedicated profile without altering stored credentials or starting playback."""
+    profile = qqmusic_profile()
+    if not profile or not (profile / 'Local State').is_file() or not BROWSER_SLOT.acquire(blocking=False):
+        return 'unknown'
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as runtime:
+            context = runtime.chromium.launch_persistent_context(
+                profile, channel='chromium', headless=True, locale='zh-CN', timeout=10000,
+                args=['--disable-background-networking'],
+            )
+            try:
+                return _player_login_status(context.pages[0], context)
+            finally:
+                context.close()
+    except Exception as error:
+        print('[QQ Music session check unavailable]:', type(error).__name__)
+        return 'unknown'
+    finally:
+        BROWSER_SLOT.release()
+
+
 def qqmusic_track_id(source):
     match = re.fullmatch(r'https://i2\.y\.qq\.com/a/song/([a-zA-Z0-9]{1,32})', source)
     return match[1] if match else None

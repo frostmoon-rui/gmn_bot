@@ -1,0 +1,101 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from music_capture import QQ_PLAYER_PAGE, _player_login_status, check_qqmusic_login
+from open_music import MediaError, OpenMusic, Release
+
+
+class QQMusicLoginProbeTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            from playwright.sync_api import TimeoutError as BrowserTimeout
+        except ImportError:
+            self.skipTest('The optional Playwright dependency is unavailable')
+        self.browser_timeout = BrowserTimeout('simulated timeout')
+        self.context, self.page = MagicMock(), MagicMock()
+        self.page.url = QQ_PLAYER_PAGE
+        self.page.goto.return_value.ok = True
+        self.header = self.page.locator.return_value
+        self.login = self.header.get_by_text.return_value.filter.return_value
+        self.login.count.return_value = 1
+        self.context.cookies.return_value = []
+
+    def test_signed_in_when_player_shows_an_avatar(self):
+        self.assertEqual(_player_login_status(self.page, self.context), 'signed_in')
+
+    def test_signed_out_requires_a_visible_login_prompt_and_no_session_cookie(self):
+        self.header.locator.return_value.first.wait_for.side_effect = self.browser_timeout
+        self.assertEqual(_player_login_status(self.page, self.context), 'signed_out')
+        self.context.cookies.return_value = [{'name': 'qqmusic_key', 'value': 'test-only'}]
+        self.assertEqual(_player_login_status(self.page, self.context), 'unknown')
+
+    def test_auth_request_timeout_does_not_look_like_logout(self):
+        self.header.locator.return_value.first.wait_for.side_effect = self.browser_timeout
+
+        def navigate(*args, **kwargs):
+            handlers = dict(call.args for call in self.page.on.call_args_list)
+            handlers['requestfailed'](SimpleNamespace(url='https://u.y.qq.com/test', failure='net::ERR_TIMED_OUT'))
+            return self.page.goto.return_value
+
+        self.page.goto.side_effect = navigate
+        self.assertEqual(_player_login_status(self.page, self.context), 'unknown')
+
+    def test_navigation_timeout_returns_unknown_and_closes_browser(self):
+        self.page.goto.side_effect = self.browser_timeout
+        self.context.pages = [self.page]
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory)
+            (profile / 'Local State').touch()
+            with patch('music_capture.qqmusic_profile', return_value=profile), \
+                 patch('playwright.sync_api.sync_playwright') as browser:
+                runtime = browser.return_value.__enter__.return_value
+                runtime.chromium.launch_persistent_context.return_value = self.context
+                self.assertEqual(check_qqmusic_login(), 'unknown')
+        self.context.close.assert_called_once()
+
+
+class QQMusicLoginNoticeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_owner_is_notified_once_until_login_recovers(self):
+        socket = SimpleNamespace(self_id=1, send=AsyncMock())
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            with patch('open_music.qqmusic_profile', return_value=profile), \
+                 patch('open_music.check_qqmusic_login', side_effect=(
+                     'signed_in', 'unknown', 'signed_out', 'signed_out', 'signed_in', 'signed_out')):
+                worker = OpenMusic(None, None, None, qqmusic_browser=True, owner=4)
+                await worker.check_browser_login(socket)
+                await worker.check_browser_login(socket)
+                socket.send.assert_not_awaited()
+                await worker.check_browser_login(socket)
+                # The persisted notice also survives a Bot restart.
+                worker = OpenMusic(None, None, None, qqmusic_browser=True, owner=4)
+                await worker.check_browser_login(socket)
+                socket.send.assert_awaited_once()
+                request = json.loads(socket.send.await_args.args[0])
+                self.assertEqual(request['action'], 'send_private_msg')
+                self.assertEqual(request['params']['user_id'], 4)
+                self.assertNotIn('group_id', request['params'])
+                await worker.check_browser_login(socket)
+                await worker.check_browser_login(socket)
+                self.assertEqual(socket.send.await_count, 2)
+
+    async def test_failed_qq_download_runs_check_without_sending_login_text_to_group(self):
+        tasks = []
+        group_reply = AsyncMock()
+        worker = OpenMusic(None, lambda job: tasks.append(asyncio.create_task(job)),
+                           group_reply, qqmusic_browser=True, owner=4)
+        song = Release('Title', 'Artist', '', 'https://i2.y.qq.com/a/song/Example')
+        socket = SimpleNamespace(self_id=1, send=AsyncMock())
+        with patch('open_music.prepare_qqmusic', side_effect=MediaError('download')), \
+             patch('open_music.check_qqmusic_login', return_value='unknown') as probe:
+            self.assertFalse(await worker._deliver(socket, 'group', 10, 5, None, None,
+                                                   qqmusic=song, report_failure=False))
+            await asyncio.gather(*tasks)
+        probe.assert_called_once()
+        group_reply.assert_not_awaited()
+        socket.send.assert_not_awaited()

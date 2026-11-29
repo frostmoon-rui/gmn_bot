@@ -26,7 +26,7 @@ from media_separation import (
     normalize_audio, open_public_response,
 )
 from linked_audio import normalize_link_audio
-from music_capture import capture_qqmusic, detect_recording, qqmusic_track_id
+from music_capture import capture_qqmusic, check_qqmusic_login, detect_recording, qqmusic_profile, qqmusic_track_id
 
 
 LICENSES = {
@@ -55,6 +55,7 @@ MESSAGES = {
     'qqmusic_full': 'QQ Music · full track',
     'kugou': 'Kugou',
     'apple_music': 'Apple Music',
+    'qqmusic_signed_out': 'QQ Music has signed out. Please sign back in using the Bot’s dedicated Chromium window.',
     'release_page': 'This Apple Music release page does not provide a full downloadable audio file.',
     'expired': 'Search for a track first, then use /get track with a number from the results.',
     'busy': 'The music worker is busy. Please try again shortly.',
@@ -765,7 +766,7 @@ class PendingMusic:
 
 class OpenMusic:
     def __init__(self, ffmpeg, spawn, send, *, silk_module=None, messages=None, preview_catalog=None, official=None,
-                 qqmusic_browser=False):
+                 qqmusic_browser=False, owner=0):
         self.ffmpeg = Path(ffmpeg) if ffmpeg else None
         self.spawn, self.send = spawn, send
         self.silk_module = silk_module
@@ -773,10 +774,57 @@ class OpenMusic:
         self.preview_catalog = preview_catalog
         self.official = official
         self.qqmusic_browser = qqmusic_browser
+        self.owner = owner
+        self._qqmusic_check = asyncio.Lock()
+        self._qqmusic_notified = False
         self.preview_cache = {}
         self.results = {}
         self.pending = {}
         self.active = set()
+
+    def _qqmusic_login_recovered(self):
+        self._qqmusic_notified = False
+        if profile := qqmusic_profile():
+            try:
+                (profile.parent / 'login-notified').unlink(missing_ok=True)
+            except OSError:
+                print('[QQ Music session]: Could not clear the login notice marker')
+
+    async def check_browser_login(self, ws):
+        if not self.qqmusic_browser or not self.owner or self.owner == getattr(ws, 'self_id', None):
+            return
+        if self._qqmusic_check.locked():
+            return
+        async with self._qqmusic_check:
+            status = await asyncio.to_thread(check_qqmusic_login)
+            print('[QQ Music session]:', status)
+            if status == 'signed_in':
+                self._qqmusic_login_recovered()
+            if status != 'signed_out' or self._qqmusic_notified:
+                return
+            profile = qqmusic_profile()
+            marker = profile.parent / 'login-notified' if profile else None
+            if marker and marker.is_file():
+                return
+            try:
+                receipt = await ws.send(json.dumps({'action': 'send_private_msg', 'params': {
+                    'user_id': self.owner,
+                    'message': [{'type': 'text', 'data': {'text': self.messages['qqmusic_signed_out']}}],
+                }}), receipt_timeout=10)
+                if isinstance(receipt, dict) and receipt.get('suppressed'):
+                    return
+            except TimeoutError:
+                # The message may have been delivered even if NapCat did not return a receipt.
+                print('[QQ Music login notice]: Delivery receipt timed out')
+            except Exception as error:
+                print('[QQ Music login notice failed]:', type(error).__name__)
+                return
+            self._qqmusic_notified = True
+            if marker:
+                try:
+                    marker.touch()
+                except OSError:
+                    print('[QQ Music session]: Could not save the login notice marker')
 
     @staticmethod
     def _session_key(event):
@@ -1212,6 +1260,8 @@ class OpenMusic:
                     mp3, parts, trial, seconds = await asyncio.to_thread(
                         prepare_qqmusic, qqmusic, self.ffmpeg, workspace, file_only=file_only,
                     )
+                    if self.owner:
+                        self._qqmusic_login_recovered()
                 elif platform_release:
                     mp3, parts = await asyncio.to_thread(prepare_platform, platform_release, self.ffmpeg, workspace,
                                                          file_only=file_only)
@@ -1223,6 +1273,8 @@ class OpenMusic:
                 reason = str(error)
                 if reason == 'qqmusic_unavailable' and qqmusic and removed is not None:
                     removed.add(qqmusic.source)
+                if qqmusic and self.owner and reason != 'qqmusic_unavailable':
+                    self.spawn(self.check_browser_login(ws))
                 failure = (self.messages[reason] if reason in {
                     'page', 'search_page', 'release_page', 'playlist', 'live_stream', 'protected_stream', 'qqmusic_unavailable', 'attachment', 'qq_video', 'audio', 'size'
                 }
@@ -1231,6 +1283,8 @@ class OpenMusic:
                     await notify(failure + '\n' + await self._preview(requested) if requested and reason != 'qqmusic_unavailable' else failure)
                 return False
             except (OSError, RuntimeError, ValueError, EOFError, wave.Error, subprocess.SubprocessError):
+                if qqmusic and self.owner:
+                    self.spawn(self.check_browser_login(ws))
                 failure = self.messages['download']
                 if report_failure:
                     await notify(failure + '\n' + await self._preview(requested) if requested else failure)

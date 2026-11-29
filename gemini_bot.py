@@ -2825,6 +2825,7 @@ async def main():
         preview_catalog=setting('MUSIC_PREVIEW_CATALOG', []),
         official=OfficialMusic(qq_key=setting('QQMUSIC_API_KEY'), netease_cli=setting('NCM_CLI_JS')),
         qqmusic_browser=str(setting('QQMUSIC_BROWSER_CAPTURE', False)).lower() == 'true',
+        owner=MASTER_QQ,
     )
     media_separation = MediaSeparation(
         setting('MEDIA_SPLEETER_EXE'), setting('MEDIA_FFMPEG_EXE'), extensions.spawn, extensions.send,
@@ -3011,6 +3012,7 @@ async def main():
                         ws.self_id = data['self_id']
                         if ws.self_id and not recovery_checked:
                             recovery_checked = True
+                            extensions.spawn(open_music.check_browser_login(ws))
                             extensions.spawn(auto_evolution.recover_at_startup(
                                 Path(__file__).resolve().parent, ws.self_id,
                                 launcher=setting('AUTO_EVOLUTION_RUNNER') or None,
