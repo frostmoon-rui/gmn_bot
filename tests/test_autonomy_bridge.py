@@ -116,19 +116,21 @@ class OptionalAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bridge.speech_failures, 1)
 
 class DesireNoticeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_existing_and_repeated_rankings_are_quiet(self):
-        before = [{"key": "memory_precision", "title": "Memory", "score": 2.0}]
-        after = [{"key": "memory_precision", "title": "Memory", "score": 3.0}]
-        store = SimpleNamespace(ranked=Mock(side_effect=[before, before, after, after, []]))
+    async def test_new_idea_notifies_even_below_top_rank_and_retries_until_delivered(self):
+        baseline = [{"key": f"existing-{i}", "title": "Existing", "score": 8} for i in range(5)]
+        new_idea = {"key": "media_handling", "title": "Media", "score": 2}
+        after = [*baseline, new_idea]
+        store = SimpleNamespace(ranked=Mock(side_effect=[baseline, baseline, after, after, after, []]))
         social = SimpleNamespace(storage=SimpleNamespace(desires=store))
         bridge = AutonomyBridge(SimpleNamespace(runtime=SimpleNamespace(social=social), refresh_review=AsyncMock()))
-        notify = AsyncMock()
+        notify = AsyncMock(side_effect=[False, True])
         await bridge.review_once(7, notify)
         notify.assert_not_awaited()
         await bridge.review_once(7, notify)
-        notify.assert_awaited_once_with(7, after[0])
-        await bridge.review_once(7, notify)
-        self.assertEqual(notify.await_count, 1)
+        notify.assert_awaited_once_with(7, new_idea)
         await bridge.review_once(7, notify)
         self.assertEqual(notify.await_count, 2)
-        self.assertEqual(notify.await_args.args, (7, None))
+        await bridge.review_once(7, notify)
+        await bridge.review_once(7, notify)
+        self.assertEqual(notify.await_count, 2)
+        self.assertTrue(all(call.kwargs == {"limit": None} for call in store.ranked.call_args_list))

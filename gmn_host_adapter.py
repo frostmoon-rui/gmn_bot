@@ -136,9 +136,6 @@ class AutonomyBridge:
     def observe(self, event, text, answer, addressed, legacy):
         if self.suspended or self.clock() < self.speech_retry_at:
             return False
-        # Let the legacy reviewer handle explicit requests for new capabilities.
-        if legacy is not None and legacy.social.ask.search(text):
-            return False
         try:
             return self.adapter.observe(event, text, answer, addressed, self.learning_allowed(event, legacy))
         except Exception as error:
@@ -171,13 +168,14 @@ class AutonomyBridge:
             await self.adapter.refresh_review()
             return
         if account not in self.desire_baseline:
-            self.desire_baseline[account] = await asyncio.to_thread(store.ranked, account, time.time())
+            existing = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
+            self.desire_baseline[account] = {idea['key'] for idea in existing}
         await self.adapter.refresh_review()
-        ranked = await asyncio.to_thread(store.ranked, account, time.time())
-        previous = self.desire_baseline[account]
-        self.desire_baseline[account] = ranked
-        if ranked != previous:
-            await on_desire_change(account, ranked[0] if ranked else None)
+        ranked = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
+        seen = self.desire_baseline[account]
+        for idea in ranked:
+            if idea['key'] not in seen and await on_desire_change(account, idea):
+                seen.add(idea['key'])
 
     async def review_loop(self, account=lambda: None, on_desire_change=None):
         while True:
