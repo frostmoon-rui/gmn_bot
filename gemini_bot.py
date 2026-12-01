@@ -1435,7 +1435,10 @@ async def _call_model_with_history(session_id: str, prompt_text: str, is_random:
         return await call_deepseek_with_history(session_id, prompt_text, is_random, image_parts)
 
     from bot_actions import function_declarations, function_action
-    tool_options = {} if is_random else {'tools': [{'function_declarations': function_declarations()}]}
+    owner_session = bool(MASTER_QQ and session_id == f"private_{MASTER_QQ}")
+    tool_options = {} if is_random else {'tools': [
+        {'function_declarations': function_declarations(evolution=owner_session)},
+    ]}
     token_limit = 256 if is_random else 2048
     temp = 0.9 if is_random else 0.75
     def output_config(budget):
@@ -2954,6 +2957,20 @@ async def main():
                 {'self_id': ws.self_id, 'group_id': candidate.target}, ident)
         return receipt
 
+    evolution_task = None
+    global request_evolution
+    def request_evolution(account):
+        nonlocal evolution_task
+        if (not account or not MASTER_QQ or not active_ws or active_ws.self_id != account
+                or evolution_task is not None and not evolution_task.done()):
+            return False
+        evolution_task = extensions.spawn(auto_evolution.trigger_from_event(
+            Path(__file__).resolve().parent, account,
+            launcher=setting('AUTO_EVOLUTION_RUNNER') or None,
+            notice=setting('AUTO_EVOLUTION_NOTICE_CONFIG'),
+            codex=setting('AUTO_EVOLUTION_CODEX_EXE')))
+        return True
+
     if autonomy_bridge is not None:
         await autonomy_bridge.import_legacy_care(active_learning.state)
         extensions.spawn(autonomy_bridge.heartbeat())
@@ -2966,7 +2983,7 @@ async def main():
             return bool(message_id(await extensions.send(ws, 'private', None, MASTER_QQ, text)))
 
         extensions.spawn(autonomy_bridge.review_loop(
-            lambda: getattr(active_ws, 'self_id', None), notice_desire_change))
+            lambda: getattr(active_ws, 'self_id', None), notice_desire_change, request_evolution))
         extensions.spawn(autonomy_bridge.outreach_loop(lambda: active_ws, outreach_allowed, deliver_outreach))
 
     extensions.spawn(background_periodic_monitor(lambda: active_ws))

@@ -17,7 +17,7 @@ class NativeFunctionTests(unittest.IsolatedAsyncioTestCase):
         declarations = function_declarations()
         config = types.GenerateContentConfig(tools=[{'function_declarations': declarations}],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True))
-        self.assertEqual({item.name for item in config.tools[0].function_declarations}, set(SCHEMAS))
+        self.assertEqual({item.name for item in config.tools[0].function_declarations}, set(SCHEMAS) - {"start_evolution"})
         declaration = next(item for item in declarations if item['name'] == 'reminder')
         self.assertEqual(declaration['parameters']['required'], ['when', 'content'])
 
@@ -99,7 +99,7 @@ class NativeChatEntryTests(unittest.IsolatedAsyncioTestCase):
         response = SimpleNamespace(function_calls=[SimpleNamespace(name='weather',args={'location':'Rome'})])
         generate = AsyncMock(return_value=response)
         scope = {
-            'asyncio':asyncio,'types':types,'copy':copy,'ACTIVE_MODEL_PROVIDER':'gemini',
+            'asyncio':asyncio,'types':types,'copy':copy,'ACTIVE_MODEL_PROVIDER':'gemini','MASTER_QQ':10,
             'model_system_prompt':lambda passive:'fixture','gemini_content_config':types.GenerateContentConfig,
             'client':SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate))),
             'chat_histories':defaultdict(list),'MAX_HISTORY_LEN':20,
@@ -107,7 +107,10 @@ class NativeChatEntryTests(unittest.IsolatedAsyncioTestCase):
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(source),'exec'),scope)
         result = await scope['_call_model_with_history']('group_20','fixture request')
         self.assertEqual(parse_action(result)['tool'],'weather')
-        self.assertEqual(len(generate.await_args.kwargs['config'].tools[0].function_declarations),len(SCHEMAS))
+        self.assertEqual(len(generate.await_args.kwargs['config'].tools[0].function_declarations), len(SCHEMAS) - 1)
+        await scope['_call_model_with_history']('private_10','fixture owner request')
+        declarations = generate.await_args.kwargs['config'].tools[0].function_declarations
+        self.assertIn('start_evolution', {item.name for item in declarations})
         generate.return_value = SimpleNamespace(text='hello',candidates=[])
         result = await scope['_call_model_with_history']('group_20','fixture interjection',True)
         self.assertEqual(result,'hello')

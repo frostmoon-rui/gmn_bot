@@ -205,14 +205,14 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             root = Path(temp)
             archive = root / "check"
             archive.mkdir()
-            now = datetime(2026, 11, 29, 4, tzinfo=auto_evolution.BEIJING)
+            now = datetime(2026, 11, 29, 21, tzinfo=auto_evolution.BEIJING)
             args = SimpleNamespace(dry_run=False, runtime=root, repo=root, bot_account=None,
                                    resume_from_patch="auto")
             with (
                 patch.object(autonomy_dev, "DATA", root),
                 patch.object(autonomy_dev, "datetime", wraps=datetime) as clock,
                 patch.object(auto_evolution, "configured", return_value=True),
-                patch.object(autonomy_dev, "desire_snapshot", return_value=([{"score": 2.9}], 1)),
+                patch.object(autonomy_dev, "desire_snapshot", return_value=([{"score": 1.9}], 1)),
                 patch.object(autonomy_dev, "clone"),
                 patch.object(autonomy_dev, "git", side_effect=["", "", "base", 'version = "0.3.2"']),
                 patch.object(autonomy_dev, "find_resume", return_value=None),
@@ -228,6 +228,35 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             self.assertEqual(json.loads((archive / "automatic_check.json").read_text(encoding="utf-8"))["reason"],
                              "insufficient_motivation")
             self.assertIsNone(auto_evolution.state(root)[2])
+
+    def test_live_event_launches_at_any_hour_even_after_recent_run(self):
+        from datetime import datetime
+        from types import SimpleNamespace
+        from tools import autonomy_dev
+        from tools.autonomy_dev import auto_evolution
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            now = datetime(2026, 11, 29, 21, tzinfo=auto_evolution.BEIJING)
+            auto_evolution.update(root, triggered_at=now.timestamp() - 30)
+            args = SimpleNamespace(dry_run=False, runtime=root, repo=root, bot_account=1,
+                                   resume_from_patch="auto")
+            with (
+                patch.object(autonomy_dev, "DATA", root),
+                patch.object(autonomy_dev, "datetime", wraps=datetime) as clock,
+                patch.object(auto_evolution, "configured", return_value=True),
+                patch.object(autonomy_dev, "desire_snapshot", return_value=([{"score": 2.0}], 1)),
+                patch.object(autonomy_dev, "clone"),
+                patch.object(autonomy_dev, "git", side_effect=["", "", "base", 'version = "0.3.3"']),
+                patch.object(autonomy_dev, "find_resume", return_value=None),
+                patch.object(autonomy_dev, "gate", return_value={"groups": autonomy_dev.quota_snapshot(quota(55))}),
+                patch.object(autonomy_dev, "run", return_value=0) as run,
+            ):
+                clock.now.return_value = now
+                (root / "archive").mkdir()
+                self.assertEqual(autonomy_dev.automatic_check(args, root / "archive", {}), 0)
+            run.assert_called_once()
+            self.assertEqual(args.version, "0.3.4")
 
     def test_opus_planner_needs_hydrogen_quota_and_executor_never_uses_opus(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -248,22 +277,26 @@ class AutonomyDevelopmentTests(unittest.TestCase):
 
 
 
-    def test_failed_opus_plan_uses_native_neon_orchestrator(self):
+    def test_failed_opus_plan_uses_hydrogen_and_sends_every_wish(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = {"src/example.py": "VALUE = 1"}
             ready = {"structured_output": {"title": "Example", "rationale": "Fix", "acceptance": "Test",
                                            "self_review": "Checked", "desire_key": "", "qq_summary": "Updated"}}
+            wishes = [{"key": f"wish-{n}", "score": 2} for n in range(8)]
             with patch.object(autonomy_dev, "run_model", side_effect=[
-                (None, None), (ready, autonomy_dev.NEON_ORCHESTRATOR),
+                (None, None), (ready, autonomy_dev.HYDROGEN),
             ]) as models:
-                proposal = autonomy_dev.gemini(root, root / "development", [], source, "English")
+                proposal = autonomy_dev.gemini(root, root / "development", [], source, "English", desires=wishes)
             self.assertEqual(proposal["title"], "Example")
-            self.assertEqual([call.kwargs["role"] for call in models.call_args_list], ["planner", "native"])
+            self.assertEqual([call.kwargs["role"] for call in models.call_args_list], ["planner", "executor"])
             report = (root / "development/gemini_self_review.md").read_text(encoding="utf-8")
-            self.assertIn("gemini-pro-orchestrator-neon", report)
+            self.assertIn(autonomy_dev.HYDROGEN, report)
+            for call in models.call_args_list:
+                self.assertIn("wish-7", call.args[4]["message"]["content"])
+            self.assertIn("Plan and select the task yourself", models.call_args_list[1].args[4]["message"]["content"])
 
-    def test_provider_error_without_a_plan_returns_native_fallback_to_caller(self):
+    def test_provider_error_without_a_plan_returns_executor_fallback_to_caller(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             run = root / "run"
@@ -279,9 +312,9 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 result(quota(45)), MODEL_OK, result(quota(44)),
             ]) as cli:
                 _, model = autonomy_dev.run_model(root, run, [], "native", {}, {}, root / "settings",
-                                                  role="native")
-            self.assertEqual(model, autonomy_dev.NEON_ORCHESTRATOR)
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.NEON_ORCHESTRATOR)
+                                                  role="executor")
+            self.assertEqual(model, autonomy_dev.HYDROGEN)
+            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HYDROGEN)
 
 
     def test_dead_pid_residue_does_not_block_kernel_lock(self):

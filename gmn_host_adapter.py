@@ -19,6 +19,7 @@ class AutonomyBridge:
     def __init__(self, adapter, *, normalize=None, clock=time.monotonic):
         self.adapter = adapter
         self.desire_baseline = {}
+        self.desire_scores = {}
         self.normalize = normalize or (lambda text: text)
         self.clock = clock
         self.failures = 0
@@ -157,7 +158,7 @@ class AutonomyBridge:
         except Exception as error:
             LOG.warning("Autonomy privacy change could not complete (%s)", type(error).__name__)
 
-    async def review_once(self, account=None, on_desire_change=None):
+    async def review_once(self, account=None, on_desire_change=None, on_rank_change=None):
         if self.suspended:
             return
         if not account or on_desire_change is None:
@@ -170,18 +171,26 @@ class AutonomyBridge:
         if account not in self.desire_baseline:
             existing = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
             self.desire_baseline[account] = {idea['key'] for idea in existing}
+            self.desire_scores[account] = {idea['key']: idea['score'] for idea in existing}
         await self.adapter.refresh_review()
         ranked = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
+        scores = {idea['key']: idea['score'] for idea in ranked}
+        previous = self.desire_scores[account]
+        self.desire_scores[account] = scores
+        from auto_evolution import MIN_SCORE
+        if on_rank_change is not None and any(score >= MIN_SCORE and score > previous.get(key, 0)
+                                              for key, score in scores.items()):
+            on_rank_change(account)
         seen = self.desire_baseline[account]
         for idea in ranked:
             if idea['key'] not in seen and await on_desire_change(account, idea):
                 seen.add(idea['key'])
 
-    async def review_loop(self, account=lambda: None, on_desire_change=None):
+    async def review_loop(self, account=lambda: None, on_desire_change=None, on_rank_change=None):
         while True:
             await asyncio.sleep(15)
             try:
-                await self.review_once(account(), on_desire_change)
+                await self.review_once(account(), on_desire_change, on_rank_change)
             except Exception as error:
                 LOG.warning("Autonomy conversation review failed (%s)", type(error).__name__)
 

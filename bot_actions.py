@@ -13,6 +13,7 @@ def capital_name(code):
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 SCHEMAS = {
+    'start_evolution': {},
     'community_map': {'scope': (str, 8)},
     'weather': {'location': (str, 120), 'target': (str, 16)},
     'celestial_weather': {'body': (str, 120)},
@@ -139,6 +140,7 @@ REQUIRED = {
     'cancel_reminder': ('id',)
 }
 TOOL_DESCRIPTIONS = {
+    'start_evolution': 'Ask the supervised development pipeline to check the wish list now. Use only when the owner explicitly requests it in private.',
     'community_map': 'Draw anonymous saved-region community counts.',
     'celestial_weather': 'Identify any astronomical object and research source-backed environment data; missing fields remain unknown, not a live forecast.',
     'weather': 'Get detailed weather for an explicit location or the current speaker.',
@@ -178,10 +180,12 @@ TOOL_ENUMS = {
 }
 
 
-def function_declarations():
+def function_declarations(*, evolution=False):
     """Generate provider declarations from the same registry used for validation."""
     declarations = []
     for name, fields in SCHEMAS.items():
+        if name == "start_evolution" and not evolution:
+            continue
         properties = {}
         for key, (_, limit) in fields.items():
             field = {'type': 'STRING', 'description': f'{key}; at most {limit} characters.'}
@@ -236,6 +240,12 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
     async def reply(text):
         if text:
             await ext.send(ws,kind,group,user,text)
+    if tool == 'start_evolution':
+        request = getattr(bot, 'request_evolution', None)
+        if kind == "private" and not group and user and user == getattr(bot, "MASTER_QQ", None) and request:
+            if request(ws.self_id):
+                await reply('Requested a review of the wish list. Development starts only if the checks pass.')
+        return
     if tool=='community_map':
         await reply(await ext.community.command('heatmap '+args.get('scope','china'),ws,kind,group,user,True,ext.send))
         return

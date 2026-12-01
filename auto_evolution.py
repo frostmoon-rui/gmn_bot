@@ -1,7 +1,7 @@
-"""Schedule supervised automatic development without joining ordinary chat handling."""
+"""Launch supervised development once per live trigger or startup recovery."""
 import asyncio
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 import json
 import logging
 import os
@@ -11,8 +11,7 @@ import subprocess
 import sys
 
 BEIJING = timezone(timedelta(hours=8))
-COOLDOWN = 24 * 60 * 60
-MIN_SCORE = 3.0
+MIN_SCORE = 2.0
 LOG = logging.getLogger(__name__)
 
 
@@ -46,31 +45,11 @@ def update(runtime, *, paused=None, checked_day=None, triggered_at=None):
             db.execute("UPDATE control SET triggered_at=? WHERE id=1", (triggered_at,))
 
 
-def check_time(now):
-    return now.astimezone(BEIJING).replace(hour=4, minute=0, second=0, microsecond=0)
-
-
-def next_check(now, checked_day=""):
-    now = now.astimezone(BEIJING)
-    start = check_time(now)
-    if checked_day == start.date().isoformat() or now >= start + timedelta(minutes=15):
-        return start + timedelta(days=1)
-    return max(start, now)
-
-
-def within_window(now):
-    now = now.astimezone(BEIJING)
-    start = check_time(now)
-    return start <= now < start + timedelta(minutes=15)
-
-
-def decision(*, configured, paused, now, triggered_at, resume, score, quota):
+def decision(*, configured, paused, resume, score, quota):
     if not configured:
         return "disabled"
     if paused:
         return "paused"
-    if triggered_at is not None and now.timestamp() - triggered_at < COOLDOWN:
-        return "cooldown"
     if not resume and (score is None or score < MIN_SCORE):
         return "insufficient_motivation"
     if not quota:
@@ -87,6 +66,16 @@ def command_action(message_type, actor, owner, text, aliases=()):
 
 async def recover_at_startup(runtime, account, launcher=None, notice=None, codex=None):
     """Run one recovery scan after an authenticated account arrives from NapCat."""
+    await _launch(runtime, account, "--resume-interrupted", launcher, notice, codex)
+
+
+async def trigger_from_event(runtime, account, launcher=None, notice=None, codex=None):
+    if not await asyncio.to_thread(configured, runtime) or (await asyncio.to_thread(state, runtime))[0]:
+        return
+    await _launch(runtime, account, "--on-idea", launcher, notice, codex)
+
+
+async def _launch(runtime, account, mode, launcher, notice, codex):
     if not account or os.name != "nt":
         return
     if launcher is None:
@@ -96,7 +85,7 @@ async def recover_at_startup(runtime, account, launcher=None, notice=None, codex
     launcher = Path(launcher).resolve()
     if not launcher.is_file():
         return
-    args = [sys.executable, str(launcher), "--resume-interrupted", "--runtime", str(runtime),
+    args = [sys.executable, str(launcher), mode, "--runtime", str(runtime),
             "--bot-account", str(account)]
     if notice:
         args += ["--notice-config", str(notice)]
@@ -112,7 +101,7 @@ async def recover_at_startup(runtime, account, launcher=None, notice=None, codex
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         await child.wait()
     except OSError as error:
-        LOG.warning("Startup recovery could not run (%s)", type(error).__name__)
+        LOG.warning("Autonomy runner could not start (%s)", type(error).__name__)
 
 
 def configured(runtime):

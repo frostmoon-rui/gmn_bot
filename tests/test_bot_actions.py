@@ -2,8 +2,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
-from bot_actions import parse_action, dispatch, english_weather_request, capital_name
+from unittest.mock import AsyncMock, Mock, patch
+from bot_actions import parse_action, dispatch, english_weather_request, capital_name, function_declarations
 from bot_extensions import Extensions
 
 
@@ -42,6 +42,24 @@ class BotActionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(parse_action(marker(tool,args)))
         self.assertIsNone(parse_action('quoted '+marker('weather',{'location':'Madagascar'})))
         self.assertEqual(parse_action(marker('weather',{'location':'Madagascar'}))['tool'],'weather')
+
+    async def test_evolution_tool_is_private_owner_only_and_accepts_no_arguments(self):
+        self.assertNotIn("start_evolution", [d["name"] for d in function_declarations()])
+        self.assertIn("start_evolution", [d["name"] for d in function_declarations(evolution=True)])
+        self.assertIsNone(parse_action(marker("start_evolution", {"repo": "other"})))
+        ext = SimpleNamespace(send=AsyncMock())
+        launch = Mock(return_value=True)
+        bot = SimpleNamespace(extensions=ext, MASTER_QQ=7, request_evolution=launch)
+        ws = SimpleNamespace(self_id=31)
+        action = parse_action(marker("start_evolution", {}))
+        for event in ({"message_type":"group","group_id":20,"user_id":7},
+                      {"message_type":"private","user_id":8}):
+            await dispatch(bot, action, event, ws, master=True)
+        launch.assert_not_called()
+        ext.send.assert_not_awaited()
+        await dispatch(bot, action, {"message_type":"private","user_id":7}, ws)
+        launch.assert_called_once_with(31)
+        ext.send.assert_awaited_once()
 
     def test_weather_word_order_and_temporary_location(self):
         for text in ('weather forecast Madagascar','Madagascar weather forecast','weather in Madagascar'):

@@ -1,10 +1,10 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import auto_evolution as evolution
 
@@ -13,20 +13,11 @@ NOW = datetime(2026, 11, 29, 4, 0, tzinfo=evolution.BEIJING)
 
 
 class AutomaticEvolutionTests(unittest.TestCase):
-    def test_daily_beijing_window_rolls_over_after_check_or_end(self):
-        self.assertEqual(evolution.next_check(NOW - timedelta(seconds=1)), NOW)
-        self.assertTrue(evolution.within_window(NOW))
-        end = NOW + timedelta(minutes=15)
-        self.assertFalse(evolution.within_window(end))
-        self.assertEqual(evolution.next_check(end), NOW + timedelta(days=1))
-        self.assertEqual(evolution.next_check(NOW, "2026-11-29"), NOW + timedelta(days=1))
-
-    def test_cooldown_and_desire_threshold_with_resume_override(self):
-        options = dict(configured=True, paused=False, now=NOW, triggered_at=None, resume=False, score=3.0, quota=True)
+    def test_single_self_signal_is_enough_with_no_time_or_cooldown_gate(self):
+        options = dict(configured=True, paused=False, resume=False, score=2.0, quota=True)
         cases = [
-            ({"triggered_at": NOW.timestamp() - 86399}, "cooldown"),
-            ({"triggered_at": NOW.timestamp() - 86400}, "eligible"),
-            ({"score": 2.99}, "insufficient_motivation"),
+            ({}, "eligible"),
+            ({"score": 1.99}, "insufficient_motivation"),
             ({"score": None, "resume": True}, "eligible"),
             ({"quota": False}, "quota_unavailable"),
             ({"paused": True}, "paused"),
@@ -50,3 +41,19 @@ class AutomaticEvolutionTests(unittest.TestCase):
             self.assertEqual(evolution.state(root), (1, "2026-11-29", NOW.timestamp()))
             evolution.update(root, paused=False)
             self.assertEqual(evolution.state(root), (0, "2026-11-29", NOW.timestamp()))
+
+
+class LiveTriggerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_event_uses_live_runner_only_when_enabled_and_not_paused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(evolution, "_launch", new_callable=AsyncMock) as launch:
+                await evolution.trigger_from_event(root, 1)
+                launch.assert_not_awaited()
+                with patch.object(evolution, "configured", return_value=True):
+                    evolution.update(root, paused=True)
+                    await evolution.trigger_from_event(root, 1)
+                    launch.assert_not_awaited()
+                    evolution.update(root, paused=False, triggered_at=NOW.timestamp())
+                    await evolution.trigger_from_event(root, 1)
+                launch.assert_awaited_once_with(root, 1, "--on-idea", None, None, None)

@@ -134,3 +134,19 @@ class DesireNoticeTests(unittest.IsolatedAsyncioTestCase):
         await bridge.review_once(7, notify)
         self.assertEqual(notify.await_count, 2)
         self.assertTrue(all(call.kwargs == {"limit": None} for call in store.ranked.call_args_list))
+
+
+    async def test_live_rank_trigger_only_on_new_qualifying_evidence(self):
+        old = [{"key": "legacy", "score": 2.0}]
+        weak = [*old, {"key": "new", "score": 1.9}]
+        eligible = [*old, {"key": "new", "score": 2.0}]
+        store = SimpleNamespace(ranked=Mock(side_effect=[old, weak, eligible, eligible]))
+        social = SimpleNamespace(storage=SimpleNamespace(desires=store))
+        bridge = AutonomyBridge(SimpleNamespace(runtime=SimpleNamespace(social=social), refresh_review=AsyncMock()))
+        launch = Mock()
+        notify = AsyncMock(return_value=True)
+        await bridge.review_once(7, notify, launch)
+        launch.assert_not_called()
+        await bridge.review_once(7, notify, launch)
+        await bridge.review_once(7, notify, launch)
+        launch.assert_called_once_with(7)
