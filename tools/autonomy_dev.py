@@ -162,7 +162,7 @@ def track_run(args, archive):
 def quota_snapshot(output):
     groups = {name: {} for name in MODEL_GROUPS.values()}
     for group, bucket, remaining, reset in re.findall(
-        r"^(Gemini Models|Claude and GPT models)\t(Five Hour|Weekly) Limit Remaining\t(\d{1,3})%\t([^\r\n\t]+)$",
+        r"^(Gemini Models|Claude and GPT models)\t(Five Hour|Weekly) Limit Remaining\t(\d{1,3})%\t([^\r\n\t]*)$",
         output, re.MULTILINE,
     ):
         rows = groups[group]
