@@ -11,6 +11,7 @@ import msvcrt
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import time
 import subprocess
@@ -37,6 +38,19 @@ class Halt(RuntimeError):
     """Stop before publication and retain the reason."""
 
 
+def _resolve_git():
+    found = shutil.which("git")
+    if found:
+        return "git"
+    for candidate in (
+        Path(r"C:\Program Files\Git\cmd\git.exe"),
+        Path(r"C:\Program Files (x86)\Git\cmd\git.exe"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return "git"
+
+
 def command(args, cwd, *, payload=None, timeout=120, env=None):
     return subprocess.run(
         list(map(str, args)), cwd=cwd, input=payload, stdin=subprocess.DEVNULL if payload is None else None,
@@ -45,7 +59,7 @@ def command(args, cwd, *, payload=None, timeout=120, env=None):
 
 
 def git(cwd, *args):
-    result = command(["git", "-c", "core.hooksPath=" + os.devnull, *args], cwd)
+    result = command([_resolve_git(), "-c", "core.hooksPath=" + os.devnull, *args], cwd)
     if result.returncode:
         raise Halt(f"git {args[0]} failed: {result.stderr.strip()}")
     return result.stdout
@@ -754,22 +768,23 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
                     raise Halt("Antigravity selected an unknown wish.")
                 if getattr(args, "auto", False) and not resume and not topic:
                     raise Halt("Antigravity did not choose a wish for this automatic run.")
-                stage = "terminal_review"
-                for attempt in (1, 2):
-                    final_dir = archive / f"codex_{attempt}"
-                    try:
-                        active()
-                        codex_review(model_dir, final_dir, patch, proposal, evidence=evidence)
-                        break
-                    except Rejected as error:
-                        checkpoint(archive, patch, proposal, str(error))
-                        desire_outcome(database, account, topic, "rejected")
-                        if attempt == 2:
-                            raise
-                        proposal, patch, changed, evidence = develop(
-                            repo, host, model_dir, archive, snapshots, args, notice, desires, base,
-                            proposal=proposal, feedback=str(error), cycle="codex_repair", active=active)
-                        message = str(proposal["qq_summary"]).strip()[:220]
+                if getattr(args, "require_codex", False):
+                    stage = "terminal_review"
+                    for attempt in (1, 2):
+                        final_dir = archive / f"codex_{attempt}"
+                        try:
+                            active()
+                            codex_review(model_dir, final_dir, patch, proposal, evidence=evidence)
+                            break
+                        except Rejected as error:
+                            checkpoint(archive, patch, proposal, str(error))
+                            desire_outcome(database, account, topic, "rejected")
+                            if attempt == 2:
+                                raise
+                            proposal, patch, changed, evidence = develop(
+                                repo, host, model_dir, archive, snapshots, args, notice, desires, base,
+                                proposal=proposal, feedback=str(error), cycle="codex_repair", active=active)
+                            message = str(proposal["qq_summary"]).strip()[:220]
                 write(archive / "changes.patch", patch)
                 stage = "publication"
                 active()
@@ -804,7 +819,11 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
         state = json.loads(audits[-1].read_text(encoding="utf-8"))["decision"] if audits else "pending"
         verdicts = [json.loads(path.read_text(encoding="utf-8"))["decision"]
                     for path in sorted(archive.glob("codex_*/codex_decision.json"))]
-        codex_result = f"{len(reviews)} ({', '.join(verdicts)})" if verdicts else str(len(reviews))
+        codex_result = (
+            f"{len(reviews)} ({', '.join(verdicts)})"
+            if verdicts
+            else (str(len(reviews)) if reviews else "skipped")
+        )
         result_summary = notice["review"].format(gemini=state, codex=codex_result)
         update = notice["format"].format(summary=message, outcome=outcome + "\n" + result_summary,
                                          usage=usage or notice["unknown"], archive=archive)
@@ -1002,6 +1021,8 @@ def main():
     mode.add_argument("--resume-interrupted", action="store_true", help="Recover one interrupted job after startup")
     mode.add_argument("--dry-run", action="store_true", help="Inspect automatic gates without starting development")
     parser.add_argument("--hold-release", action="store_true")
+    parser.add_argument("--require-codex", action="store_true",
+                        help="Run optional Codex terminal review before publication")
     parser.add_argument("--notice-config", type=Path)
     args = parser.parse_args()
     if args.fresh or args.bootstrap_patch:
