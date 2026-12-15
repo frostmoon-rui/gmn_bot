@@ -12,7 +12,15 @@ from bot_actions import parse_action
 
 LOG = logging.getLogger(__name__)
 KNOWN_TOOLS = frozenset({"help", "status", "sources", "earthquake", "speak"})
-OUTREACH_VOICE_RATE = max(0.0, min(1.0, float(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.45"))))
+def voice_rate(value):
+    try:
+        rate = float(value)
+    except (TypeError, ValueError):
+        return 0.45
+    return rate if 0 <= rate <= 1 else 0.0
+
+
+OUTREACH_VOICE_RATE = voice_rate(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.45"))
 PROACTIVE_EMOTION_HINT = (
     "When initiating or continuing proactive Hydrogen care/chat, include gentle emotional warmth, "
     "curiosity, and light playful affection fitting the persona, while keeping it natural and brief."
@@ -76,6 +84,9 @@ class AutonomyBridge:
                 event, text, addressed, learn=self.learning_allowed(event, legacy))
             if decision is None:
                 self.failures = 0
+                return None
+            if decision.kind == "tool" and decision.value == "speak":
+                # The shortcut has no speech payload. Let the normal parser handle it.
                 return None
             if decision.kind == "tool" and decision.value in KNOWN_TOOLS:
                 action = parse_action('[BOT_ACTION: {"tool":"'+decision.value+'","args":{}}]')
@@ -278,14 +289,16 @@ class AutonomyBridge:
                 if permitted(candidate):
                     if should_send_outreach_voice(text):
                         try:
-                            from tts_voice import synthesize_voice, to_cq_record
-                            audio_path, _engine = await synthesize_voice(text.strip())
-                            if audio_path is not None:
-                                delivered = await deliver(ws, candidate, to_cq_record(audio_path))
-                                if delivered:
-                                    return delivered
-                        except Exception as tts_error:
-                            LOG.warning("Autonomy voice outreach fell back to text (%s)", type(tts_error).__name__)
+                            from tts_voice import synthesize_voice
+                            audio_path, _ = await synthesize_voice(text.strip())
+                        except Exception as error:
+                            LOG.warning("Voice synthesis unavailable (%s)", type(error).__name__)
+                            audio_path = None
+                        if not permitted(candidate):
+                            return None
+                        if audio_path is not None:
+                            # Do not duplicate a voice message on an ambiguous receipt.
+                            return await deliver(ws, candidate, audio_path)
                     return await deliver(ws, candidate, text)
 
             try:
@@ -300,39 +313,3 @@ class AutonomyBridge:
                 await self.adapter.heartbeat()
             except Exception as error:
                 LOG.warning("Autonomy heartbeat failed (%s)", type(error).__name__)
-
-
-_CHINESE_COMMAND = re.compile(r"^/?自主\s*(记忆|回忆|忘记|对话|运行)(?:(?:\s*[:：]\s*|\s+)(.+))?$", re.S)
-_CHINESE_OPS = {"记忆": "remember", "回忆": "recall", "忘记": "forget", "对话": "chat", "运行": "run"}
-_CHINESE_TOOLS = {"帮助": "help", "状态": "status", "查看来源": "sources", "最新地震": "earthquake", "发语音": "speak"}
-LOCAL_MESSAGES = {
-    "learning_off": "知道了，已清除这类会话里的已存和自动学习记忆。私聊中执行时也会关闭主动回访。",
-    "learning_on": "好，以后的聊天可以继续记了。",
-    "outreach_off": "知道了，以后不主动私聊找你。",
-    "outreach_on": "好，有合适的事再偶尔来找你聊。",
-    "private": "记忆的保存、查看与删除请在私聊使用。",
-    "group_privacy": "私聊记忆只在原来的私聊里用。想查看的话，私聊发「自主回忆」就好。",
-    "guide": "群里 @ 本喵后可以发「自主对话：问题」或「自主运行 状态」。私聊也可以发「自主记忆：内容」「自主回忆」「自主忘记」。",
-    "no_memories": "这段私聊还没有保存过自主记忆。",
-    "empty": "请填写简短内容，并避开敏感信息。",
-    "saved": "记住了，保留 30 天。",
-    "forgot": "已清除这段私聊的自主记忆。",
-    "blocked": "可用工具有帮助、状态、查看来源和最新地震。",
-}
-
-
-def normalize_local(text):
-    if text.removeprefix("/").strip() == "自主":
-        return "autonomy"
-    match = _CHINESE_COMMAND.fullmatch(text)
-    if not match:
-        return text
-    operation = _CHINESE_OPS[match[1]]
-    value = (match[2] or "").strip()
-    if operation == "run":
-        value = _CHINESE_TOOLS.get(value, value)
-    return f"autonomy {operation}" + (f": {value}" if value else "")
-
-
-def sensitive_local(text):
-    return bool(re.search(r"密码|验证码|身份证|门牌|密钥|家庭住址|手机号", text))

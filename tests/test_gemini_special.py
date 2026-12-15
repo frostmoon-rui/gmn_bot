@@ -31,10 +31,18 @@ class SpecialTests(unittest.IsolatedAsyncioTestCase):
                 dict(type='user_input',content=[dict(type='text',text='ignored')]),
                 dict(type='model_output',content=[dict(type='text',text='hello')])]})) as api:
             self.assertEqual(await gs.transcribe(b'audio',61),'hello')
-            self.assertEqual(api.call_args.args[1],5)
+            self.assertEqual(api.call_args.args[1], 2.55)
             with self.assertRaises(ValueError):
                 await gs.transcribe(b'audio',601)
             api.assert_awaited_once()
+
+    async def test_short_audio_and_local_speech(self):
+        self.assertEqual(gs.parse('read aloud: hello'), (gs.SPEAK, 'hello', 0))
+        self.assertIsNone(gs.parse('tts ' + 'a'*121))
+        with patch.object(gs, 'invoke', AsyncMock(return_value={'steps':[
+                dict(type='model_output',content=[dict(type='text',text='test')])]})) as api:
+            self.assertEqual(await gs.transcribe(b'audio', 6), 'test')
+            self.assertEqual(api.call_args.args[1], .25)
 
     async def test_video(self):
         raw = b'0000ftypmp42'

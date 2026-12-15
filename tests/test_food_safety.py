@@ -62,6 +62,10 @@ class FoodTests(unittest.TestCase):
         (self.root/'food_map'/'dist').mkdir(parents=True)
         (self.root/'food_map'/'dist'/'index.html').write_text('<html>test</html>')
         self.store.add(self.entry, 'private-user', True)
+        from unittest.mock import patch
+        refresh = patch('food_sources.FoodSources.refresh', return_value=None)
+        refresh.start()
+        self.addCleanup(refresh.stop)
         server = make_server(self.root, port=0)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()

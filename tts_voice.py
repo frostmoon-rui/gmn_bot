@@ -1,6 +1,7 @@
 """Microsoft Neural TTS voice synthesis for shota-persona QQ voice replies."""
 import asyncio
-import hashlib
+import json
+import uuid
 import time
 from pathlib import Path
 
@@ -16,7 +17,7 @@ def _cleanup_cache(max_age_sec: int = 1800) -> None:
     if not CACHE_DIR.exists():
         return
     now = time.time()
-    for p in CACHE_DIR.iterdir():
+    for p in CACHE_DIR.glob("tts_*.mp3"):
         try:
             if p.is_file() and now - p.stat().st_mtime > max_age_sec:
                 p.unlink(missing_ok=True)
@@ -54,13 +55,26 @@ async def synthesize_voice(text: str) -> tuple[Path | None, str]:
         return None, "empty"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     _cleanup_cache()
-    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
-    stamp = int(time.time())
+    mp3_path = CACHE_DIR / f"tts_{uuid.uuid4().hex}.mp3"
+    ready = False
+    try:
+        ready = await _synthesize_edge(cleaned, mp3_path)
+        if ready:
+            return mp3_path, f"edge:{DEFAULT_EDGE_VOICE}"
+        return None, "failed"
+    finally:
+        if not ready:
+            mp3_path.unlink(missing_ok=True)
 
-    mp3_path = CACHE_DIR / f"tts_{stamp}_{digest}.mp3"
-    if await _synthesize_edge(cleaned, mp3_path):
-        return mp3_path, f"edge:{DEFAULT_EDGE_VOICE}"
-    return None, "failed"
+
+async def send_record(ws, kind, target, path):
+    """Send one native voice segment and preserve the OneBot delivery receipt."""
+    if kind not in ('private', 'group') or not target:
+        raise ValueError('Missing voice destination')
+    segment = {'type': 'record', 'data': {'file': path.resolve().as_uri()}}
+    recipient = 'user_id' if kind == 'private' else 'group_id'
+    return await ws.send(json.dumps({'action': f'send_{kind}_msg',
+        'params': {recipient: target, 'message': [segment]}}))
 
 
 def to_cq_record(audio_path: Path) -> str:

@@ -13,6 +13,7 @@ from paid_gemini import reserve_paid_call
 
 DECISION = 'gemini-decision-1'
 VOICE = 'gemini-transcribe-1'
+SPEAK = 'edge-speech'
 VIDEO = 'gemini-omni-1.2-flash'
 _busy = set()
 _slots = asyncio.Semaphore(2)
@@ -89,7 +90,10 @@ async def review_hint(payload):
 
 
 def parse(text):
-    if re.fullmatch(r'/?(?:transcribe)', text.strip(), re.I):
+    speech = re.fullmatch(r'/?(?:read aloud|tts)[:\s]+(.{1,120})', text.strip(), re.I | re.S)
+    if speech and speech[1].strip():
+        return SPEAK, speech[1].strip(), 0
+    if re.fullmatch(r'/?(?:transcribe|speech to text|transcribe this)', text.strip(), re.I):
         return VOICE, '', 0
     m = re.fullmatch(r'/?(?:generate video|make video)\s*(?:([0-9]{1,2})\s*(?:s))?[:\s]+(.{1,1200})', text.strip(), re.I | re.S)
     return (VIDEO, m[2].strip(), int(m[1] or 3)) if m else None
@@ -127,7 +131,7 @@ async def transcribe(audio, duration):
     if not 0 < duration <= 600 or not audio or len(audio)>18_000_000:
         raise ValueError('Unsupported recording')
     data = await invoke(dict(model=VOICE, store=False, input=[dict(type='audio',
-        mime_type='audio/mp3', data=base64.b64encode(audio).decode())]), 2.5*math.ceil(duration/60), 120)
+        mime_type='audio/mp3', data=base64.b64encode(audio).decode())]), math.ceil(250 * duration / 60) / 100, 120)
     text = '\n'.join(p['text'] for p in parts(data,'text')).strip()
     if not text:
         raise ValueError('No transcript')
@@ -150,12 +154,18 @@ async def run(bot, ws, event, job, raw, messages):
             original = event
             match = re.search(r'\[CQ:reply,id=(-?\d+)', raw)
             rid = (event.get('reply') or {}).get('message_id') or (match and match[1])
-            if rid:
+            if rid and model != SPEAK:
                 original = await call('get_msg', dict(message_id=int(rid)), 12)
                 if not bot.reply_belongs_to(original,event):
                     raise ValueError('Wrong conversation')
             with tempfile.TemporaryDirectory(prefix='gmn-media-', ignore_cleanup_errors=True) as folder:
                 root = Path(folder)
+                if model == SPEAK:
+                    from tts_voice import synthesize_voice, send_record
+                    clip, _ = await synthesize_voice(prompt)
+                    if not clip:
+                        return await send(prompt)
+                    return await send_record(ws, kind, group if kind == 'group' else user, clip)
                 if model == VOICE:
                     source = media_source(original, '')
                     if not source or source[0] not in ('record','voice','video','file'):

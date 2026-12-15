@@ -249,7 +249,7 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
         request = getattr(bot, 'request_evolution', None)
         if kind == "private" and not group and user and user == getattr(bot, "MASTER_QQ", None) and request:
             if request(ws.self_id):
-                await reply('已请开发流程检查愿望单。通过门槛才会开始。')
+                await reply('Requested a review of the wish list. Development starts only if the checks pass.')
         return
     if tool=='community_map':
         await reply(await ext.community.command('heatmap '+args.get('scope','china'),ws,kind,group,user,True,ext.send))
@@ -316,13 +316,11 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
                 {'group_id' if kind=='group' else 'user_id':group if kind=='group' else user},output)
         return
     if tool=='speak':
-        from tts_voice import synthesize_voice, to_cq_record
-        audio_path, engine = await synthesize_voice(args['text'])
+        from tts_voice import synthesize_voice, send_record
+        audio_path, _ = await synthesize_voice(args['text'])
         if audio_path:
-            print(f'[TTS]: synthesized via {engine} -> {audio_path.name}')
-            await reply(to_cq_record(audio_path))
-        else:
-            await reply('这次没能合成出语音，请稍后再试喵。')
+            return await send_record(ws, kind, group if kind == 'group' else user, audio_path)
+        await reply(args['text'])
         return
     if tool=='website':
         command='website screenshot:'+args.get('page','home')+' '+args.get('language',getattr(bot.features,'language','en'))+' '+args.get('theme','dark')
@@ -331,8 +329,7 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
     elif tool=='research':
         command=commands['research']+':'+args['query']
     elif tool=='reminder':
-        from localized_actions import reminder_when
-        command=commands['reminder']+' '+reminder_when(args['when'])+' '+args['content']
+        command=commands['reminder']+' '+args['when']+' '+args['content']
     elif tool=='cancel_reminder':
         command=commands['cancel_reminder']+' '+args['id']
     else:

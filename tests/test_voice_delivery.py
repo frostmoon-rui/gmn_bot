@@ -1,0 +1,50 @@
+import asyncio
+import json
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+
+import bot_actions
+import gemini_special
+from gmn_host_adapter import AutonomyBridge, voice_rate
+
+
+class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explicit_and_model_speech_are_record_segments(self):
+        ws = NS(send=AsyncMock(return_value={"message_id": 7}))
+        bot = NS(extensions=NS(send=AsyncMock()))
+        event = dict(message_type="private", user_id=10)
+        with patch("tts_voice.synthesize_voice", return_value=(Path("test.mp3"), "edge")):
+            await bot_actions.dispatch(bot, dict(tool="speak", args={"text": "hello"}), event, ws)
+            await gemini_special.run(bot, ws, event, gemini_special.parse("tts hello"), "", {})
+        self.assertEqual(ws.send.await_count, 2)
+        for call in ws.send.await_args_list:
+            data = json.loads(call.args[0])
+            self.assertEqual(data["action"], "send_private_msg")
+            self.assertEqual(data["params"]["message"][0]["type"], "record")
+            self.assertEqual(data["params"]["user_id"], 10)
+        bot.extensions.send.assert_not_called()
+
+    async def test_outreach_rechecks_consent_and_never_double_sends(self):
+        socket = NS(self_id=42)
+        target = NS(kind="private", target=11)
+        async def outreach(account, allowed, send):
+            await send(target, "hello")
+        bridge = AutonomyBridge(NS(outreach=outreach))
+        for path, allowed, count in [(None, True, 1), (Path("speech.mp3"), True, 1),
+                                     (Path("speech.mp3"), False, 0)]:
+            deliver = AsyncMock(return_value=None)
+            with patch("gmn_host_adapter.asyncio.sleep", side_effect=[None, asyncio.CancelledError()]), \
+                    patch("gmn_host_adapter.should_send_outreach_voice", return_value=True), \
+                    patch("tts_voice.synthesize_voice", return_value=(path, "edge")):
+                from unittest.mock import Mock
+                with self.assertRaises(asyncio.CancelledError):
+                    await bridge.outreach_loop(lambda: socket, Mock(side_effect=[True, allowed]), deliver)
+            self.assertEqual(deliver.await_count, count)
+            if count:
+                self.assertEqual(deliver.await_args.args[-1], path or "hello")
+
+    def test_invalid_configuration(self):
+        self.assertEqual(voice_rate("bad"), .45)
+        self.assertEqual(voice_rate("nan"), 0)

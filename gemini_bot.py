@@ -1454,7 +1454,7 @@ async def _call_model_with_history(session_id: str, prompt_text: str, is_random:
         return await asyncio.wait_for(
             client.aio.models.generate_content(
                 model=model_id, contents=current_contents, config=model_config),
-            timeout=28.0
+            timeout=52.0
         )
 
     last_err = ""
@@ -2125,10 +2125,10 @@ async def handle_message_event(ws, data):
     is_master = is_superadmin(user_id)
     is_whitelist = (user_id in WHITELIST_QQ or is_master)
     await extensions.observe(user_id, nickname, group_id if msg_type == 'group' else None)
-    from gemini_special import parse as parse_special, run as run_special
+    from gemini_special import SPEAK, parse as parse_special, run as run_special
     special = parse_special(cleaned_msg) if addressed else None
     if special:
-        if not is_whitelist or not RESEARCH_PAID_ENABLED:
+        if not is_whitelist or (special[0] != SPEAK and not RESEARCH_PAID_ENABLED):
             await extensions.send(ws, msg_type, group_id, user_id, 'This feature requires paid media access.')
             return
         extensions.spawn(run_special(sys.modules[__name__], ws, data, special, raw_msg,
@@ -2892,7 +2892,7 @@ async def main():
         result = await asyncio.wait_for(client.aio.models.generate_content(
             model=next(iter(light_gemini_models(AVAILABLE_CHAT_MODELS)), GEMINI_LIGHT_DEFAULT), contents=payload,
             config=gemini_content_config(system_instruction=instruction, temperature=0.1,
-                                         max_output_tokens=768, response_mime_type='application/json')), 18)
+                                         max_output_tokens=768, response_mime_type='application/json')), 27)
         return visible_response_text(result)
 
     async def social_review_loop():
@@ -2957,7 +2957,7 @@ async def main():
     if autonomy_bridge is not None:
         router = getattr(autonomy_bridge.adapter.runtime.social, 'review_router', None)
         if router is not None:
-            router.timeout = 45
+            router.timeout = 52
     def outreach_allowed(ws, candidate):
         if candidate.kind == 'private':
             who = candidate.target
@@ -2975,9 +2975,15 @@ async def main():
                 and active_learning.attention.group_allowed(event))
 
     async def deliver_outreach(ws, candidate, text):
-        if candidate.kind == 'private':
+        if isinstance(text, Path):
+            from tts_voice import send_record
+            receipt = await send_record(ws, candidate.kind, candidate.target, text)
+            if candidate.kind == 'private':
+                return receipt
+        elif candidate.kind == 'private':
             return await extensions.send(ws, 'private', 0, candidate.target, text)
-        receipt = await extensions.send(ws, 'group', candidate.target, None, text)
+        else:
+            receipt = await extensions.send(ws, 'group', candidate.target, None, text)
         from attention_learning import message_id
         if ident := message_id(receipt):
             features.mark_passive(candidate.target, 'random')

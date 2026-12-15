@@ -52,6 +52,12 @@ python -m venv .venv
 Copy-Item local_settings.example.json local_settings.json
 ~~~
 
+Voice commands for authorized users include `read aloud <text>` (120 characters)
+and `transcribe` in reply to a voice clip, audio file or video (up to 10 minutes).
+Speech synthesis sends the spoken text to Microsoft Edge TTS. Transcription sends
+audio to Gemini Transcribe. Proactive speech defaults to 45% of eligible messages.
+Set `GMN_OUTREACH_VOICE_RATE=0` to keep outreach text-only.
+
 For everyday chat, Gemini 4 Hydrogen gets the first attempt. On transient failure the
 router tries budgeted Hydrogen, then up to two Flash models from the primary account
 catalog, then MiMo for text. Structured requests try one Flash model. Images stay on
