@@ -92,7 +92,7 @@ def parse(text):
     if re.fullmatch(r'/?(?:transcribe)', text.strip(), re.I):
         return VOICE, '', 0
     m = re.fullmatch(r'/?(?:generate video|make video)\s*(?:([0-9]{1,2})\s*(?:s))?[:\s]+(.{1,1200})', text.strip(), re.I | re.S)
-    return (VIDEO, m[2].strip(), int(m[1] or 5)) if m else None
+    return (VIDEO, m[2].strip(), int(m[1] or 3)) if m else None
 
 
 def parts(response, kind):

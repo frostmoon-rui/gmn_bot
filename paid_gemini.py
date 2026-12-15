@@ -9,8 +9,13 @@ import math
 from local_settings import setting
 
 PAID_DRAWING_MODEL = 'gemini-nano-banana-3'
-IMAGE_POINTS = 25
+IMAGE_COSTS = {'1K': 25, '2K': 36}
+IMAGE_POINTS = IMAGE_COSTS['1K']
 MONTH_POINTS = 3000
+
+
+class PaidBudgetExhausted(RuntimeError):
+    """Reservation refused before a request was sent."""
 
 
 def text_points(model, inputs, outputs):
@@ -97,11 +102,15 @@ async def generate_paid(bot, model, prompt, config, purpose):
     kwargs = {'review': True} if purpose == 'self-review' else {}
     if purpose == 'text-fallback':
         config = dict(config, max_output_tokens=max(1024, config.get('max_output_tokens') or 1024))
+    if purpose == 'drawing':
+        size_key = config.get('image_config', {}).get('image_size', '1K')
+        if size_key not in IMAGE_COSTS or config.get('candidate_count', 1) != 1:
+            raise ValueError('Unsupported drawing size or count')
     if points > 0 and limit > 0:
         limit = min(points, 1000)
         kwargs['day'] = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
         if model == PAID_DRAWING_MODEL:
-            kwargs['cost'] = IMAGE_POINTS
+            kwargs['cost'] = IMAGE_COSTS[size_key]
         else:
             size = len(prompt[:24000].encode()) + len(str(config.get('system_instruction','')).encode())
             kwargs['cost'] = text_points(model, size + 64, min(config.get('max_output_tokens', 4096), 4096))
@@ -117,7 +126,7 @@ async def generate_paid(bot, model, prompt, config, purpose):
     request_config = bot.gemini_content_config(**options)
     if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
-        raise RuntimeError('Paid Gemini daily attempt limit reached')
+        raise PaidBudgetExhausted('Paid Gemini daily attempt limit or monthly budget reached')
     client = getattr(bot, '_paid_research_client', None)
     if client is None:
         from google import genai

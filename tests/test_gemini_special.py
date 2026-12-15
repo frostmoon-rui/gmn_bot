@@ -40,6 +40,8 @@ class SpecialTests(unittest.IsolatedAsyncioTestCase):
         raw = b'0000ftypmp42'
         part = dict(type='video',mime_type='video/mp4',data=base64.b64encode(raw).decode())
         with patch.object(gs,'invoke',AsyncMock(return_value={'steps':[dict(type='model_output',content=[part])]})) as api:
+            self.assertIsNone(gs.parse('draw a video game poster'))
+            self.assertEqual(gs.parse('generate video flying'), (gs.VIDEO,'flying',3))
             self.assertEqual(gs.parse('generate video 4s flying'), (gs.VIDEO,'flying',4))
             self.assertEqual(await gs.make_video('flying',4,(b'image','image/png')),raw)
             body,cost,_ = api.call_args.args

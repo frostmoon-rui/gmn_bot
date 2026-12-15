@@ -61,7 +61,13 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
                 await generate_drawing(object(), 'cat', 768, 1152)
             paid.assert_not_awaited()
 
-    async def test_banana_first_twenty_five_points_and_no_retry(self):
+    async def test_low_budget_uses_one_1k_request(self):
+        await self.check_image_tier(75, '1K')
+
+    async def test_balanced_default_uses_36_points(self):
+        await self.check_image_tier(64, '2K')
+
+    async def check_image_tier(self, spent, resolution):
         from paid_gemini import reserve_paid_call
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -74,7 +80,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
         settings = dict(GEMINI_RESEARCH_PAID_API_KEY='mock', GEMINI_PAID_DAILY_POINTS=100)
         with TemporaryDirectory() as folder:
             db = Path(folder) / 'budget.db'
-            self.assertTrue(reserve_paid_call(db, 100, cost=75))
+            self.assertTrue(reserve_paid_call(db, 100, cost=spent))
             def reserve(path, limit, **kwargs):
                 return reserve_paid_call(db, limit, **kwargs)
             with patch('local_settings.setting', settings.get), patch('paid_gemini.setting', settings.get), \
@@ -88,6 +94,14 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(send.call_args.kwargs['model'], 'gemini-nano-banana-3')
         self.assertNotIn('max_output_tokens', send.call_args.kwargs['config'])
         self.assertEqual(send.call_args.kwargs['config']['image_config']['aspect_ratio'], '9:16')
+        self.assertEqual(send.call_args.kwargs['config']['image_config']['image_size'], resolution)
+
+    async def test_no_second_image_after_timeout(self):
+        bot = SimpleNamespace(RESEARCH_PAID_ENABLED=True)
+        with patch('local_settings.setting', return_value='mock'), patch('paid_gemini.generate_paid', side_effect=TimeoutError()) as send:
+            with self.assertRaises(RuntimeError):
+                await generate_drawing(bot, 'cat', 1, 1)
+            send.assert_awaited_once()
 
     async def test_hydrogen_preserves_lettering_or_uses_original(self):
         from drawing_provider import compose_prompt

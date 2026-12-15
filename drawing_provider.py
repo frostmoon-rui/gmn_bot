@@ -88,7 +88,7 @@ async def compose_prompt(bot, request, portrait='', ratio='1:1'):
 
 
 async def generate_drawing(bot, prompt, width, height, *, proxy="", api_key="", aspect_ratio=None):
-    from paid_gemini import PAID_DRAWING_MODEL, generate_paid
+    from paid_gemini import PAID_DRAWING_MODEL, PaidBudgetExhausted, generate_paid
     from local_settings import setting
 
     if not getattr(bot, 'RESEARCH_PAID_ENABLED', False) or not setting('GEMINI_RESEARCH_PAID_API_KEY', ''):
@@ -96,11 +96,17 @@ async def generate_drawing(bot, prompt, width, height, *, proxy="", api_key="", 
             fetch_pollinations_image, prompt, width, height, proxy=proxy, api_key=api_key,
         )
     ratio = aspect_ratio or ('2:3' if width < height else '3:2' if width > height else '1:1')
-    config = {'response_modalities': ['IMAGE'], 'image_config': {'aspect_ratio': ratio, 'image_size': '1K'}}
-    try:
-        response = await generate_paid(bot, PAID_DRAWING_MODEL, prompt, config, 'drawing')
-    except Exception as error:
-        raise RuntimeError('Nano Banana 3 unavailable or daily budget exhausted') from error
+    for size in ('2K', '1K'):
+        config = {'response_modalities': ['IMAGE'], 'image_config': {'aspect_ratio': ratio, 'image_size': size}}
+        try:
+            response = await generate_paid(bot, PAID_DRAWING_MODEL, prompt, config, 'drawing')
+            print('[Nano Banana 3] Requested size', size)
+            break
+        except PaidBudgetExhausted:
+            if size == '1K':
+                raise
+        except Exception as error:
+            raise RuntimeError('Nano Banana 3 unavailable or daily budget exhausted') from error
     for candidate in response.candidates or ():
         for part in getattr(candidate.content, 'parts', None) or ():
             blob = getattr(part, 'inline_data', None)
