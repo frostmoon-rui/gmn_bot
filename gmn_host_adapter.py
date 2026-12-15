@@ -1,6 +1,9 @@
 """Optional boundary between GMN Bot and the independently released runtime."""
 import asyncio
+import dataclasses
 import logging
+import os
+import random
 import re
 import sqlite3
 import time
@@ -9,6 +12,24 @@ from bot_actions import parse_action
 
 LOG = logging.getLogger(__name__)
 KNOWN_TOOLS = frozenset({"help", "status", "sources", "earthquake", "speak"})
+OUTREACH_VOICE_RATE = max(0.0, min(1.0, float(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.45"))))
+PROACTIVE_EMOTION_HINT = (
+    "When initiating or continuing proactive Hydrogen care/chat, include gentle emotional warmth, "
+    "curiosity, and light playful affection fitting the persona, while keeping it natural and brief."
+)
+
+
+def should_send_outreach_voice(text, *, rng=None, rate=None):
+    clean = (text or "").strip()
+    if not clean or len(clean) > 120 or "http" in clean.lower() or "[CQ:" in clean:
+        return False
+    effective = OUTREACH_VOICE_RATE if rate is None else max(0.0, min(1.0, float(rate)))
+    if effective <= 0.0:
+        return False
+    if effective >= 1.0:
+        return True
+    picker = rng.random if rng is not None else random.random
+    return picker() < effective
 
 
 def enabled(value):
@@ -100,6 +121,11 @@ class AutonomyBridge:
                 plan = await self.adapter.prepare(
                     event, text, recent, passive=passive, addressed=addressed,
                     learn=self.learning_allowed(event, legacy))
+            if plan is not None and isinstance(getattr(plan, "prompt", None), str):
+                if PROACTIVE_EMOTION_HINT not in plan.prompt:
+                    updated_prompt = f"{plan.prompt}\n{PROACTIVE_EMOTION_HINT}".strip()
+                    if dataclasses.is_dataclass(plan):
+                        plan = dataclasses.replace(plan, prompt=updated_prompt)
             return plan
         except TimeoutError:
             return None
@@ -250,11 +276,10 @@ class AutonomyBridge:
 
             async def send(candidate, text, ws=ws, permitted=permitted):
                 if permitted(candidate):
-                    clean = (text or "").strip()
-                    if clean and len(clean) <= 120 and "http" not in clean.lower() and "[CQ:" not in clean:
+                    if should_send_outreach_voice(text):
                         try:
                             from tts_voice import synthesize_voice, to_cq_record
-                            audio_path, _engine = await synthesize_voice(clean)
+                            audio_path, _engine = await synthesize_voice(text.strip())
                             if audio_path is not None:
                                 delivered = await deliver(ws, candidate, to_cq_record(audio_path))
                                 if delivered:
