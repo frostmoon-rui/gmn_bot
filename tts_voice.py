@@ -46,31 +46,46 @@ _CUES = {
 }
 _QUIET = r"text only|no voice|no audio|don't speak"
 _DELIVERIES = {}
+try:
+    from gmn_autonomy import voice as policy
+except ImportError:
+    policy = None
 
 
 def emotion(text):
+    if policy:
+        return policy.emotion(text, _CUES)
     for mood, pattern in _CUES.items():
         if re.search(pattern, text, re.I):
             return mood
     return "normal"
 
 
-async def emotional_reply(ws, kind, target, reply, request):
-    """Return None for text fallback, or a receipt list after a voice attempt."""
-    text = " ".join(reply.replace("[SPLIT]", " ").split())
-    if (not target or kind not in ("private", "group") or not 2 <= len(text) <= 90
+def reserve_voice(kind, target, text, request="", *, outreach=False):
+    if policy:
+        return policy.reserve(_DELIVERIES, kind, target, text, request=request,
+                              outreach=outreach, cues=_CUES, quiet=_QUIET)
+    if (not target or kind not in ("private", "group") or not 2 <= len(text) <= (120 if outreach else 90)
             or re.search(r"https?[:/]|www\.|[<>@#\[\]`]|\d{6,}", text, re.I)
             or re.search(_QUIET, request or "", re.I)
-            or emotion(text) not in ("heated", "joy", "surprise")):
-        return None
+            or (not outreach and emotion(text) not in ("heated", "joy", "surprise"))):
+        return False
     now = time.monotonic()
     key = (kind, target)
     for old in list(_DELIVERIES):
         if _DELIVERIES[old] <= now:
             del _DELIVERIES[old]
     if key in _DELIVERIES:
-        return None
+        return False
     _DELIVERIES[key] = now + (180 if kind == "group" else 60)
+    return True
+
+
+async def emotional_reply(ws, kind, target, reply, request):
+    """Return None for text fallback, or a receipt list after a voice attempt."""
+    text = " ".join(reply.replace("[SPLIT]", " ").split())
+    if not reserve_voice(kind, target, text, request):
+        return None
     try:
         path, _ = await asyncio.wait_for(synthesize_voice(text), timeout=5)
         if not path:
@@ -96,7 +111,7 @@ async def _synthesize_edge(text: str, out_path: Path) -> bool:
     except ImportError:
         return False
     try:
-        rate, pitch, volume = _PROFILES[emotion(text)]
+        rate, pitch, volume = policy.prosody(emotion(text)) if policy else _PROFILES[emotion(text)]
         communicate = edge_tts.Communicate(
             text,
             voice=DEFAULT_EDGE_VOICE,

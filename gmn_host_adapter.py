@@ -35,6 +35,9 @@ def should_send_outreach_voice(text, *, rng=None, rate=None):
     if not clean or len(clean) > 120 or "http" in clean.lower() or "[CQ:" in clean:
         return False
     effective = OUTREACH_VOICE_RATE if rate is None else max(0.0, min(1.0, float(rate)))
+    from tts_voice import policy
+    if policy:
+        return policy.should_send_outreach_voice(clean, rng=rng, rate=effective)
     if effective <= 0.0:
         return False
     if effective >= 1.0:
@@ -292,8 +295,10 @@ class AutonomyBridge:
                 if permitted(candidate):
                     if should_send_outreach_voice(text):
                         try:
-                            from tts_voice import synthesize_voice
-                            audio_path, _ = await synthesize_voice(text.strip())
+                            from tts_voice import synthesize_voice, reserve_voice
+                            audio_path = None
+                            if reserve_voice(candidate.kind, candidate.target, text.strip(), outreach=True):
+                                audio_path, _ = await synthesize_voice(text.strip())
                         except Exception as error:
                             LOG.warning("Voice synthesis unavailable (%s)", type(error).__name__)
                             audio_path = None

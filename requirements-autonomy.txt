@@ -1,2 +1,2 @@
 # Optional engine for group and private autonomy; the legacy host remains the fallback.
-gmn-autonomy @ git+https://github.com/frostmoon-rui/gmn_bot_autonomy.git@d8f4f7a4dc54a63988896dd3a0fa1ca25ed7bc4e
+gmn-autonomy @ git+https://github.com/frostmoon-rui/gmn_bot_autonomy.git@db39dd4efbed57f5bfd9270dfda7f235d549d9ac

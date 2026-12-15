@@ -52,7 +52,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         for path, allowed, count in [(None, True, 1), (Path("speech.mp3"), True, 1),
                                      (Path("speech.mp3"), False, 0)]:
             deliver = AsyncMock(return_value=None)
-            with patch("gmn_host_adapter.asyncio.sleep", side_effect=[None, asyncio.CancelledError()]), \
+            with patch("tts_voice._DELIVERIES", {}), patch("gmn_host_adapter.asyncio.sleep", side_effect=[None, asyncio.CancelledError()]), \
                     patch("gmn_host_adapter.should_send_outreach_voice", return_value=True), \
                     patch("tts_voice.synthesize_voice", return_value=(path, "edge")):
                 from unittest.mock import Mock
