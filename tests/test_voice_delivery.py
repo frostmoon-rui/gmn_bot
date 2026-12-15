@@ -11,6 +11,23 @@ from gmn_host_adapter import AutonomyBridge, voice_rate
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_emotion_and_delivery_guard(self):
+        import tts_voice as voice
+        self.assertEqual(voice.emotion("Enough already!"), "heated")
+        self.assertEqual(voice.emotion("Take your time, hooray"), "soft")
+        self.assertEqual(voice.emotion("Oh wow"), "surprise")
+        ws = NS(send=AsyncMock(return_value=7))
+        with patch.object(voice, "_DELIVERIES", {}), patch.object(voice, "synthesize_voice") as synth:
+            synth.return_value = (None, "failed")
+            for text, request in [("OK!", ""), ("Hooray!", "text only"), ("Hooray! [CQ:image]", "")]:
+                self.assertIsNone(await voice.emotional_reply(ws, "group", 1, text, request))
+            synth.assert_not_called()
+            self.assertIsNone(await voice.emotional_reply(ws, "private", 1, "Hooray!", ""))
+            synth.return_value = (NS(resolve=lambda: Path("fake.mp3").resolve(), unlink=lambda **kw: None), "edge")
+            self.assertEqual(await voice.emotional_reply(ws, "group", 1, "Hooray!", ""), [7])
+            self.assertIsNone(await voice.emotional_reply(ws, "group", 1, "Hooray!", ""))
+            ws.send.assert_awaited_once()
+
     async def test_explicit_and_model_speech_are_record_segments(self):
         ws = NS(send=AsyncMock(return_value={"message_id": 7}))
         bot = NS(extensions=NS(send=AsyncMock()))

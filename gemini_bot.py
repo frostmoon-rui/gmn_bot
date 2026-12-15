@@ -2776,6 +2776,14 @@ async def handle_message_event(ws, data):
 
     pacing = autonomy.bubbles(reply_clean, autonomy_plan, group=msg_type == 'group',
                               passive=is_random_chime) if autonomy is not None and autonomy_plan is not None else None
+    voice_receipts = None
+    if (autonomy_plan is not None and not is_random_chime and not has_explicit_notebook
+            and (msg_type == "private" or (is_talking_to_me and not current_turn["aside"]))):
+        from tts_voice import emotional_reply
+        voice_receipts = await emotional_reply(ws, msg_type, group_id if msg_type == "group" else user_id,
+                                               reply_clean, cleaned_msg)
+        if voice_receipts is not None:
+            pacing = None
     timing = {'pacing': pacing} if pacing is not None else {}
     if pacing is None and target_splits == 1 and ("```" not in reply_clean):
         reply_clean = reply_clean.replace("[SPLIT]", " ")
@@ -2784,12 +2792,12 @@ async def handle_message_event(ws, data):
     log_reply = re.sub(r"\[CQ:image,[^\]]+\]", "[CQ:image]", reply_clean)
     if msg_type == "private":
         print(f"\n[Private chat] {identity_tag}: {cleaned_msg} (target bubbles={target_splits})")
-        receipts = await send_multiline_messages(ws, "send_private_msg", {"user_id": user_id}, reply_clean, **timing)
+        receipts = voice_receipts if voice_receipts is not None else await send_multiline_messages(ws, "send_private_msg", {"user_id": user_id}, reply_clean, **timing)
         print(f"[Replied]: {log_reply}")
     elif msg_type == "group":
         print(f"\n[Group {group_id}] {formatted_current} (random={is_random_chime}, target bubbles={target_splits})")
         at_header = f"[CQ:at,qq={user_id}] " if (is_talking_to_me or has_explicit_notebook) else ""
-        receipts = await send_multiline_messages(ws, "send_group_msg",
+        receipts = voice_receipts if voice_receipts is not None else await send_multiline_messages(ws, "send_group_msg",
                                                  {"group_id": group_id, "message": at_header}, reply_clean, **timing)
         if is_random_chime and receipts:
             features.mark_passive(group_id, 'random')

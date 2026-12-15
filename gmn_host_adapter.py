@@ -23,7 +23,10 @@ def voice_rate(value):
 OUTREACH_VOICE_RATE = voice_rate(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.45"))
 PROACTIVE_EMOTION_HINT = (
     "When initiating or continuing proactive Hydrogen care/chat, include gentle emotional warmth, "
-    "curiosity, and light playful affection fitting the persona, while keeping it natural and brief."
+    "curiosity, and light playful affection fitting the persona, while keeping it natural and brief. "
+    "When genuinely surprised, thrilled or playfully annoyed, let the first short reaction "
+    "come through in your own words. Avoid insults, forced excitement and stage directions. "
+    "Use ordinary text for spontaneous reactions; reserve the speak tool for explicit requests."
 )
 
 

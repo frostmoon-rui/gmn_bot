@@ -1,6 +1,7 @@
 """Microsoft Neural TTS voice synthesis for shota-persona QQ voice replies."""
 import asyncio
 import json
+import re
 import uuid
 import time
 from pathlib import Path
@@ -30,17 +31,78 @@ def _clean_text(text: str) -> str:
     return cleaned[:MAX_TEXT_LEN]
 
 
+_PROFILES = {
+    "normal": (DEFAULT_EDGE_RATE, DEFAULT_EDGE_PITCH, "+0%"),
+    "heated": ("+23%", "+9Hz", "+6%"),
+    "joy": ("+21%", "+13Hz", "+4%"),
+    "surprise": ("+12%", "+16Hz", "+3%"),
+    "soft": ("+2%", "-2Hz", "-6%"),
+}
+_CUES = {
+    "soft": r"take your time|here for you|sending hugs|sorry for your loss",
+    "heated": r"i'm mad|i'm furious|enough already|cut it out",
+    "joy": r"we did it|so excited|hooray|hahaha",
+    "surprise": r"no way[!?]|oh wow|what[!?]{2}",
+}
+_QUIET = r"text only|no voice|no audio|don't speak"
+_DELIVERIES = {}
+
+
+def emotion(text):
+    for mood, pattern in _CUES.items():
+        if re.search(pattern, text, re.I):
+            return mood
+    return "normal"
+
+
+async def emotional_reply(ws, kind, target, reply, request):
+    """Return None for text fallback, or a receipt list after a voice attempt."""
+    text = " ".join(reply.replace("[SPLIT]", " ").split())
+    if (not target or kind not in ("private", "group") or not 2 <= len(text) <= 90
+            or re.search(r"https?[:/]|www\.|[<>@#\[\]`]|\d{6,}", text, re.I)
+            or re.search(_QUIET, request or "", re.I)
+            or emotion(text) not in ("heated", "joy", "surprise")):
+        return None
+    now = time.monotonic()
+    key = (kind, target)
+    for old in list(_DELIVERIES):
+        if _DELIVERIES[old] <= now:
+            del _DELIVERIES[old]
+    if key in _DELIVERIES:
+        return None
+    _DELIVERIES[key] = now + (180 if kind == "group" else 60)
+    try:
+        path, _ = await asyncio.wait_for(synthesize_voice(text), timeout=5)
+        if not path:
+            return None
+    except Exception:
+        return None
+    try:
+        receipt = await send_record(ws, kind, target, path)
+        return [receipt] if receipt else []
+    except Exception:
+        # Delivery may have succeeded even if the acknowledgement was lost.
+        return []
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 async def _synthesize_edge(text: str, out_path: Path) -> bool:
     try:
         import edge_tts
     except ImportError:
         return False
     try:
+        rate, pitch, volume = _PROFILES[emotion(text)]
         communicate = edge_tts.Communicate(
             text,
             voice=DEFAULT_EDGE_VOICE,
-            rate=DEFAULT_EDGE_RATE,
-            pitch=DEFAULT_EDGE_PITCH,
+            rate=rate,
+            pitch=pitch,
+            volume=volume,
         )
         await asyncio.wait_for(communicate.save(str(out_path)), timeout=20)
         return out_path.is_file() and out_path.stat().st_size > 256
