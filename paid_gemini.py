@@ -7,7 +7,7 @@ import sqlite3
 
 from local_settings import setting
 
-PAID_DRAWING_MODEL = 'gemini-3-pro-image'
+PAID_DRAWING_MODEL = 'gemini-nano-banana-3'
 POINT_COST = {'gemini-4-neon': 15, 'gemini-4-hydrogen': 1, PAID_DRAWING_MODEL: 5}
 
 PAID_MODELS = {
@@ -45,7 +45,7 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0):
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
-        if cost < 1 or count + cost + leave > limit:
+        if cost < 0.01 or round(count + cost + leave, 2) > limit:
             return False
         if review:
             marker = day + '/self-review'
@@ -53,7 +53,7 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0):
                 return False
             connection.execute('INSERT INTO daily_calls VALUES (?,0)', (marker,))
         connection.execute('INSERT INTO daily_calls(day,calls) VALUES (?,?) '
-                           'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, count + cost))
+                           'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, round(count + cost, 2)))
         return True
 
 

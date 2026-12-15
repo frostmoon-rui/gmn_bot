@@ -1,0 +1,196 @@
+"""Bounded, opt-in Gemini media and advisory decisions."""
+import asyncio
+import base64
+import json
+import math
+import re
+import tempfile
+import urllib.request
+from pathlib import Path
+
+from local_settings import setting
+from paid_gemini import reserve_paid_call
+
+DECISION = 'gemini-decision-1'
+VOICE = 'gemini-transcribe-1'
+VIDEO = 'gemini-omni-1.2-flash'
+_busy = set()
+_slots = asyncio.Semaphore(2)
+
+
+def request_json(endpoint, body, key, timeout):
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+    req = urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/' + endpoint,
+        json.dumps(body).encode(), {'Content-Type':'application/json', 'x-goog-api-key':key})
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as response:
+        raw = response.read(48_000_001)
+        if len(raw) > 48_000_000:
+            raise ValueError('Oversized response')
+        return json.loads(raw)
+
+
+async def invoke(body, cost, timeout):
+    key = setting('GEMINI_RESEARCH_PAID_API_KEY', '').strip()
+    limit = min(1000, int(setting('GEMINI_PAID_DAILY_POINTS', 0)))
+    if not key or not limit or int(setting('GEMINI_PAID_DAILY_CALL_LIMIT', 4)) <= 0:
+        raise RuntimeError('Disabled')
+    if not await asyncio.to_thread(reserve_paid_call, Path(__file__).with_name('paid_gemini_usage.sqlite3'),
+                                   limit, cost=cost):
+        raise BudgetError()
+    endpoint = 'decisions' if body['model'] == DECISION else 'interactions'
+    return await asyncio.to_thread(request_json, endpoint, body, key, timeout)
+
+
+class BudgetError(Exception):
+    pass
+
+
+async def assess(text, *, review=False):
+    if not text or re.search(r'\[CQ:|https?://|\d{7,}|password|secret|api.key|private.only', text, re.I):
+        return None
+    questions = ({
+        'miss': 'Did the assistant repeat a tool result, miss a correction or fail a concrete request?',
+        'deep': 'Does this contain repeated misunderstandings that warrant deeper reflection?',
+    } if review else {
+        'welcome': 'Would an unsolicited short friendly comment be welcome and useful right now?',
+        'quiet': 'Is someone asking for silence, arguing, talking to someone else or repeating a chain?',
+    })
+    try:
+        data = await asyncio.wait_for(invoke(dict(model=DECISION, input=text[-1500:],
+            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}), 0.01, 2), 2.2)
+        scores = {k: data['answers'][k]['noul'] for k in questions}
+        if all(type(v) in (float, int) and 0 <= v <= 1 for v in scores.values()):
+            return scores
+    except Exception as exc:
+        print('[Decision unavailable]', type(exc).__name__)
+    return None
+
+
+async def allow_chime(text):
+    scores = await assess(text)
+    return scores is None or (scores['quiet'] < .55 and scores['welcome'] >= .60)
+
+
+async def review_hint(payload):
+    try:
+        data = json.loads(payload)
+        turns = data.get('turns', [])
+        if data.get('kind') != 'group' or len(turns) < 2:
+            return '', False
+        scores = await assess(json.dumps(turns[-3:], ensure_ascii=False), review=True)
+        if scores and scores['miss'] >= .75:
+            return (' Check for missed requests or duplicate tool actions. Only record a supported '
+                    'improvement using the existing topic catalog.', scores['deep'] >= .90)
+    except Exception:
+        pass
+    return '', False
+
+
+def parse(text):
+    if re.fullmatch(r'/?(?:transcribe)', text.strip(), re.I):
+        return VOICE, '', 0
+    m = re.fullmatch(r'/?(?:generate video|make video)\s*(?:([0-9]{1,2})\s*(?:s))?[:\s]+(.{1,1200})', text.strip(), re.I | re.S)
+    return (VIDEO, m[2].strip(), int(m[1] or 5)) if m else None
+
+
+def parts(response, kind):
+    for step in response.get('steps', []):
+        if step.get('type') == 'model_output':
+            for item in step.get('content', []):
+                if item.get('type') == kind:
+                    yield item
+
+
+async def make_video(prompt, seconds, picture=None):
+    if not 3 <= seconds <= 10 or not prompt:
+        raise ValueError('Duration or prompt')
+    content = prompt
+    if picture:
+        blob, mime = picture
+        if mime not in ('image/jpeg','image/png','image/webp') or not blob or len(blob)>6_000_000:
+            raise ValueError('Unsupported image')
+        content = [dict(type='image', mime_type=mime, data=base64.b64encode(blob).decode()),
+                   dict(type='text', text=prompt)]
+    result = await invoke(dict(model=VIDEO, input=content, store=False,
+        response_format=dict(type='video', duration=f'{seconds}s')), seconds*10, 240)
+    for part in parts(result, 'video'):
+        if part.get('mime_type') == 'video/mp4':
+            video = base64.b64decode(part['data'], validate=True)
+            if video[4:8] == b'ftyp':
+                return video
+    raise ValueError('No MP4')
+
+
+async def transcribe(audio, duration):
+    if not 0 < duration <= 600 or not audio or len(audio)>18_000_000:
+        raise ValueError('Unsupported recording')
+    data = await invoke(dict(model=VOICE, store=False, input=[dict(type='audio',
+        mime_type='audio/mp3', data=base64.b64encode(audio).decode())]), .5*math.ceil(duration/60), 120)
+    text = '\n'.join(p['text'] for p in parts(data,'text')).strip()
+    if not text:
+        raise ValueError('No transcript')
+    return text
+
+
+async def run(bot, ws, event, job, raw, messages):
+    from media_separation import media_source, fetch_napcat_media, normalize_audio, encode_mp3
+    kind, user, group = event['message_type'],event['user_id'],event.get('group_id',0)
+    async def send(text):
+        return await bot.extensions.send(ws,kind,group,user,text)
+    async def call(action, params, timeout=60):
+        return await ws.send(json.dumps(dict(action=action,params=params)),receipt_timeout=timeout)
+    if user in _busy or _slots.locked():
+        return await send(messages['busy'])
+    _busy.add(user)
+    try:
+        async with _slots:
+            model, prompt, seconds = job
+            original = event
+            match = re.search(r'\[CQ:reply,id=(-?\d+)', raw)
+            rid = (event.get('reply') or {}).get('message_id') or (match and match[1])
+            if rid:
+                original = await call('get_msg', dict(message_id=int(rid)), 12)
+                if not bot.reply_belongs_to(original,event):
+                    raise ValueError('Wrong conversation')
+            with tempfile.TemporaryDirectory(prefix='gmn-media-', ignore_cleanup_errors=True) as folder:
+                root = Path(folder)
+                if model == VOICE:
+                    source = media_source(original, '')
+                    if not source or source[0] not in ('record','voice','video','file'):
+                        return await send(messages['usage'])
+                    path = root/'input.media'
+                    await fetch_napcat_media(call,original,source,path)
+                    engine = bot.media_separation
+                    wav, duration = await asyncio.to_thread(normalize_audio,engine.ffmpeg,path,root,engine.silk_module)
+                    if duration > 600:
+                        return await send(messages['usage'])
+                    mp3 = await asyncio.to_thread(encode_mp3,engine.ffmpeg,wav,root/'voice.mp3')
+                    text = await transcribe(await asyncio.to_thread(mp3.read_bytes),duration)
+                    for i in range(0,len(text),1400):
+                        await send(text[i:i+1400])
+                else:
+                    images = bot.extract_image_segments(original.get('raw_message') or bot.message_text(original))
+                    picture = None
+                    if images:
+                        from media_separation import download_media
+                        path = root/'ref.image'
+                        await asyncio.to_thread(download_media, images[0]['url'], path)
+                        blob = await asyncio.to_thread(path.read_bytes)
+                        picture = blob, bot.image_mime(blob)
+                    elif rid:
+                        return await send(messages['usage'])
+                    video = await make_video(prompt,seconds,picture)
+                    path = root/'output.mp4'
+                    await asyncio.to_thread(path.write_bytes,video)
+                    target = {'group_id':group} if kind=='group' else {'user_id':user}
+                    await call('send_'+kind+'_msg',dict(**target,message=[
+                        dict(type='video',data=dict(file=path.as_uri()))]),120)
+    except BudgetError:
+        await send(messages['budget'])
+    except Exception as exc:
+        print('[Gemini media]',type(exc).__name__, getattr(exc,'code',None))
+        await send(messages['failed'])
+    finally:
+        _busy.discard(user)

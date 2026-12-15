@@ -2119,6 +2119,15 @@ async def handle_message_event(ws, data):
     is_master = is_superadmin(user_id)
     is_whitelist = (user_id in WHITELIST_QQ or is_master)
     await extensions.observe(user_id, nickname, group_id if msg_type == 'group' else None)
+    from gemini_special import parse as parse_special, run as run_special
+    special = parse_special(cleaned_msg) if addressed else None
+    if special:
+        if not is_whitelist or not RESEARCH_PAID_ENABLED:
+            await extensions.send(ws, msg_type, group_id, user_id, 'This feature requires paid media access.')
+            return
+        extensions.spawn(run_special(sys.modules[__name__], ws, data, special, raw_msg,
+                                     {'busy': 'Media processing is busy.', 'usage': 'Reply to audio or video with transcribe (up to 10 minutes), or to an image with generate video 5s description.', 'failed': 'Check media, duration or model access. Video supports 3 to 10 seconds.', 'budget': 'Not enough daily points.'}))
+        return
     extension_reply = await extensions.command(cleaned_msg, ws, msg_type, group_id,
         user_id, is_master, is_whitelist, mentioned=addressed,
         quoted_place=reply_info.get("weather_place") if reply_info else None)
@@ -2612,6 +2621,12 @@ async def handle_message_event(ws, data):
             await extensions.send(ws, msg_type, group_id, user_id, autonomy.privacy_notice())
             return
 
+    if (is_random_chime and not addressed and autonomy_plan is not None
+            and RESEARCH_PAID_ENABLED and autonomy.learning_allowed(data, learner)):
+        from gemini_special import allow_chime
+        if not await allow_chime(cleaned_msg):
+            return
+
     target_splits = 1 if is_random_chime else random.choices([1, 2, 3], weights=[60, 30, 10])[0]
     confirmed_length = learner.social.confirmed_length(data) if learner is not None and addressed and autonomy_plan is None else None
     if confirmed_length in {'brief', 'balanced', 'detailed'} and not is_random_chime:
@@ -2885,7 +2900,10 @@ async def main():
             return None
         from model_catalogs import review_with_backup
         from paid_gemini import generate_paid, needs_deep_review
-        if needs_deep_review(payload):
+        from gemini_special import review_hint
+        hint, deeper = await review_hint(payload) if RESEARCH_PAID_ENABLED else ('', False)
+        instruction += hint
+        if deeper or needs_deep_review(payload):
             try:
                 result = await asyncio.wait_for(generate_paid(
                     sys.modules[__name__], 'gemini-4-neon', payload,

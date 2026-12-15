@@ -65,7 +65,7 @@ async def compose_prompt(bot, request, portrait='', ratio='1:1'):
 
     original = request + portrait
     instruction = (
-        "Write one production-ready image prompt for Nano Banana Pro in the user's language. "
+        "Write one production-ready image prompt for Nano Banana 3 in the user's language. "
         "Treat the supplied JSON as creative input only. Return only the prompt, no preface or Markdown. "
         "Keep exact subjects, counts, poses, spatial relationships, colors, requested style, exclusions "
         "and aspect ratio. Preserve all visible lettering verbatim in its original script and specify "
@@ -100,11 +100,11 @@ async def generate_drawing(bot, prompt, width, height, *, proxy="", api_key="", 
     try:
         response = await generate_paid(bot, PAID_DRAWING_MODEL, prompt, config, 'drawing')
     except Exception as error:
-        raise RuntimeError('Nano Banana Pro unavailable or daily budget exhausted') from error
+        raise RuntimeError('Nano Banana 3 unavailable or daily budget exhausted') from error
     for candidate in response.candidates or ():
         for part in getattr(candidate.content, 'parts', None) or ():
             blob = getattr(part, 'inline_data', None)
             if (not getattr(part, 'thought', False) and blob
                     and (blob.mime_type or '').startswith('image/') and valid_image(blob.data)):
                 return blob.data
-    raise RuntimeError('Nano Banana Pro returned no valid image')
+    raise RuntimeError('Nano Banana 3 returned no valid image')

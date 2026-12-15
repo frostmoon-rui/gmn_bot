@@ -1,0 +1,57 @@
+import base64
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import gemini_special as gs
+
+
+class SpecialTests(unittest.IsolatedAsyncioTestCase):
+    async def test_decisions_are_advisory(self):
+        with patch.object(gs, 'invoke', AsyncMock(return_value={'answers': {
+                'quiet':{'noul':.8}, 'welcome':{'noul':.9}}})) as api:
+            self.assertFalse(await gs.allow_chime('a conversation'))
+            self.assertEqual(api.call_args.args[1], .01)
+            api.side_effect = TimeoutError()
+            self.assertTrue(await gs.allow_chime('a conversation'))
+            await gs.review_hint(json.dumps(dict(kind='private', turns=[1,2])))
+            self.assertEqual(api.await_count, 2)
+
+    async def test_review(self):
+        with patch.object(gs, 'invoke', AsyncMock(return_value={'answers': {
+                'miss':{'noul':.8}, 'deep':{'noul':.95}}})):
+            hint, deeper = await gs.review_hint(json.dumps(dict(kind='group', turns=[['hi','hello']]*2)))
+            self.assertTrue(deeper)
+            self.assertIn('duplicate', hint)
+
+    async def test_audio_only_model_output(self):
+        with patch.object(gs, 'invoke', AsyncMock(return_value={'steps':[
+                dict(type='user_input',content=[dict(type='text',text='ignored')]),
+                dict(type='model_output',content=[dict(type='text',text='hello')])]})) as api:
+            self.assertEqual(await gs.transcribe(b'audio',61),'hello')
+            self.assertEqual(api.call_args.args[1],1)
+            with self.assertRaises(ValueError):
+                await gs.transcribe(b'audio',601)
+            api.assert_awaited_once()
+
+    async def test_video(self):
+        raw = b'0000ftypmp42'
+        part = dict(type='video',mime_type='video/mp4',data=base64.b64encode(raw).decode())
+        with patch.object(gs,'invoke',AsyncMock(return_value={'steps':[dict(type='model_output',content=[part])]})) as api:
+            self.assertEqual(gs.parse('generate video 4s flying'), (gs.VIDEO,'flying',4))
+            self.assertEqual(await gs.make_video('flying',4,(b'image','image/png')),raw)
+            body,cost,_ = api.call_args.args
+            self.assertEqual(cost,40)
+            self.assertEqual(body['response_format']['duration'],'4s')
+            with self.assertRaises(ValueError):
+                await gs.make_video('x',11)
+            api.assert_awaited_once()
+
+    def test_fractional(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/'ledger'
+            for _ in range(100):
+                self.assertTrue(gs.reserve_paid_call(db,1,cost=.01))
+            self.assertFalse(gs.reserve_paid_call(db,1,cost=.01))

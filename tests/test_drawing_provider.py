@@ -85,7 +85,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
                     await generate_drawing(bot, 'cat', 1, 1)
                 other.assert_not_called()
         send.assert_awaited_once()
-        self.assertEqual(send.call_args.kwargs['model'], 'gemini-3-pro-image')
+        self.assertEqual(send.call_args.kwargs['model'], 'gemini-nano-banana-3')
         self.assertEqual(send.call_args.kwargs['config']['image_config']['aspect_ratio'], '9:16')
 
     async def test_hydrogen_preserves_lettering_or_uses_original(self):
@@ -100,7 +100,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.args[1], 'gemini-4-hydrogen')
             self.assertEqual(call.args[4], 'drawing-prompt')
             self.assertIn('9:16', call.args[2])
-            self.assertIn('Nano Banana Pro', call.args[3]['system_instruction'])
+            self.assertIn('Nano Banana 3', call.args[3]['system_instruction'])
 
     async def test_prompt_cost_leaves_room_for_image(self):
         from drawing_provider import compose_prompt
