@@ -42,6 +42,16 @@ def text_prompt(contents):
     return '\n'.join(lines)
 
 
+class RoutedReply:
+    """Preserve SDK properties without mutating its response object."""
+    def __init__(self, response, provider):
+        self.response = response
+        self.provider = provider
+
+    def __getattr__(self, name):
+        return getattr(self.response, name)
+
+
 class GeminiRoute:
     def __init__(self, client, bot):
         self.raw, self.bot = client, bot
@@ -87,8 +97,8 @@ class GeminiRoute:
         options = {k: opts[k] for k in ('system_instruction','temperature','max_output_tokens',
                     'response_mime_type') if opts.get(k) is not None}
         try:
-            return check(await asyncio.wait_for(generate_paid(
-                self.bot, HYDROGEN, prompt, options, 'text-fallback'), 12))
+            return RoutedReply(check(await asyncio.wait_for(generate_paid(
+                self.bot, HYDROGEN, prompt, options, 'text-fallback'), 12)), 'paid-hydrogen')
         except Exception as error:
             print('[Hydrogen backup]', type(error).__name__)
         system = options.get('system_instruction') or ''
@@ -96,4 +106,4 @@ class GeminiRoute:
             raise ValueError('Unsupported system instruction')
         request = system + ('\nReturn JSON only.' if structured else '') + '\n' + prompt
         answer = await self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash')
-        return check(SimpleNamespace(text=answer, candidates=[]))
+        return check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))

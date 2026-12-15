@@ -16,6 +16,18 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(reserve_paid_call(path, 16))
             self.assertFalse(reserve_paid_call(path, 16))
 
+    async def test_paid_fallback_keeps_authorship_and_reports_actual_provider(self):
+        primary = AsyncMock(side_effect=RuntimeError())
+        route = GeminiRoute(NS(aio=NS(models=NS(generate_content=primary))), NS())
+        current = 'CURRENT {"speaker":"b","quote":{"author":"a","text":"first"}}'
+        result = NS(text='answer', candidates=[])
+        with patch('paid_gemini.generate_paid', AsyncMock(return_value=result)) as paid:
+            reply = await route.generate_content(model=NEON, contents=['x' * 25000, current])
+        self.assertEqual(paid.call_args.args[2], current)
+        self.assertEqual(reply.provider, 'paid-hydrogen')
+        self.assertEqual(reply.text, result.text)
+        self.assertIs(reply.candidates, result.candidates)
+
     async def test_models_and_order(self):
         primary = AsyncMock(side_effect=RuntimeError())
         bot = NS(call_mimo_direct_question=AsyncMock(return_value='ok'))
@@ -28,6 +40,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             paid.assert_not_called()
             reply = await route.generate_content(model=NEON, contents='question')
             self.assertEqual(reply.text, 'ok')
+            self.assertEqual(reply.provider, 'mimo')
             self.assertEqual(paid.call_args.args[1], HYDROGEN)
             bot.call_mimo_direct_question.assert_awaited_once()
 

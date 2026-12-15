@@ -420,6 +420,21 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.scope['extensions'].start_model_search.call_args.args[-1], plan)
         self.assertEqual(self.sent[0]['text'], 'I will check the sources.')
 
+    async def test_quoted_story_does_not_follow_the_person_who_quoted_it(self):
+        model = self.scope['call_gemini_with_history'] = AsyncMock(return_value='Here!')
+        self.scope['clean_and_process_tags'] = lambda text, *args: text
+        event = self.event('Why?', True)
+        event['reply'] = {'user_id': 43, 'sender': {'nickname': 'Other'},
+                          'raw_message': 'I picked up dinner'}
+        await self.scope['handle_message_event'](self.ws, event)
+        first = model.call_args.args[1]
+        self.assertEqual(first.count('I picked up dinner'), 1)
+        self.assertIn('"author"', first)
+        await self.scope['handle_message_event'](self.ws, self.event('Are you alive?', True) | {'message_id': 2})
+        self.assertEqual(model.await_count, 2)
+        self.assertNotIn('dinner', model.call_args.args[1])
+        self.assertTrue(model.call_args.kwargs['transient'])
+
     async def test_two_groups_chat_without_restart_or_shared_context(self):
         self.scope['call_gemini_with_history'] = AsyncMock(return_value='I hear you')
         self.scope['clean_and_process_tags'] = lambda text, *args: text
