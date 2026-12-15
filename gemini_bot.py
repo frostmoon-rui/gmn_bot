@@ -810,7 +810,7 @@ Organization and memory rules (highest priority):
     )
 
     last_error = ""
-    gemini_organizer_models = AVAILABLE_ORGANIZER_MODELS or ORGANIZER_MODELS
+    gemini_organizer_models = [m for m in (AVAILABLE_ORGANIZER_MODELS or ORGANIZER_MODELS) if 'carbon' not in m]
     organizer_models = gemini_organizer_models + (MIMO_MODEL_NAMES if MIMO_API_KEY else [])
     print(f"[Notebook organization]: Current Pro model queue: {organizer_models}")
     for model_name in organizer_models:
@@ -2916,6 +2916,18 @@ async def main():
         if not globals().get('GEMINI_API_KEY'):
             return None
         from model_catalogs import review_with_backup
+        from paid_gemini import generate_paid, needs_deep_review
+        if needs_deep_review(payload):
+            try:
+                result = await asyncio.wait_for(generate_paid(
+                    sys.modules[__name__], 'gemini-4-neon', payload,
+                    dict(system_instruction=instruction, temperature=0.1, max_output_tokens=1024,
+                         response_mime_type='application/json'), 'self-review'), 4.2)
+                text = visible_response_text(result)
+                if text and len(text) <= 1600 and isinstance(parsed := json.loads(text), dict) and parsed:
+                    return text
+            except Exception as error:
+                print('[Neon review fallback]', type(error).__name__)
         async def attempt(model):
             result = await client.aio.models.generate_content(
                 model=model, contents=payload,

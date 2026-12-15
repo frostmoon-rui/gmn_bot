@@ -10,6 +10,7 @@ from local_settings import setting
 PAID_DRAWING_MODEL = 'gemini-3.1-flash-lite-image'
 
 PAID_MODELS = {
+    'self-review': ('gemini-4-neon',),
     'drawing': (PAID_DRAWING_MODEL,),
     'research-plan': ('gemini-4-argon', 'gemini-3.8-flash'),
     'argon-answer': ('gemini-4-argon',),
@@ -17,7 +18,20 @@ PAID_MODELS = {
 }
 
 
-def reserve_paid_call(path, limit):
+def needs_deep_review(payload):
+    import json
+    import re
+    try:
+        turns = json.loads(payload).get('turns')
+        return isinstance(turns, list) and 4 <= len(turns) <= 5 and any(
+            isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+            and re.search(r"you (?:forgot|misunderstood|got it wrong)|that's not what i meant|you missed my point", pair[0], re.I)
+            for pair in turns)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def reserve_paid_call(path, limit, *, review=False):
     """Count attempts before sending, even when an upstream response later fails."""
     if limit <= 0:
         return False
@@ -29,6 +43,11 @@ def reserve_paid_call(path, limit):
         count = row[0] if row else 0
         if count >= limit:
             return False
+        if review:
+            marker = day + '/self-review'
+            if connection.execute('SELECT 1 FROM daily_calls WHERE day=?', (marker,)).fetchone():
+                return False
+            connection.execute('INSERT INTO daily_calls VALUES (?,0)', (marker,))
         connection.execute('INSERT INTO daily_calls(day,calls) VALUES (?,?) '
                            'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, count + 1))
         return True
@@ -44,7 +63,8 @@ async def generate_paid(bot, model, prompt, config, purpose):
         raise RuntimeError('Paid research key not configured')
     limit = max(0, min(20, int(setting('GEMINI_PAID_DAILY_CALL_LIMIT', 4))))
     usage = Path(__file__).with_name('paid_gemini_usage.sqlite3')
-    if not await asyncio.to_thread(reserve_paid_call, usage, limit):
+    kwargs = {'review': True} if purpose == 'self-review' else {}
+    if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
         raise RuntimeError('Paid Gemini daily attempt limit reached')
     client = getattr(bot, '_paid_research_client', None)
@@ -52,7 +72,7 @@ async def generate_paid(bot, model, prompt, config, purpose):
         from google import genai
         client = genai.Client(api_key=key)
         bot._paid_research_client = client
-    timeout = {'drawing': 60, 'research-plan': 45}.get(purpose, 600)
+    timeout = {'self-review': 4, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
     options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
                    http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
     print('[Paid Gemini]: Reserved one daily attempt;', purpose, model)

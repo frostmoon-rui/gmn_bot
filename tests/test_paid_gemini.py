@@ -204,3 +204,21 @@ class DirectCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ext.contextual_question('Argon', 'group', 20, 10, 'Follow-up'), 'Follow-up')
         self.assertEqual(ext.contextual_question('Carbon', 'group', 20, 11, 'Follow-up'), 'Follow-up')
         self.assertEqual(ext.contextual_question('Carbon', 'private', 0, 10, 'Follow-up'), 'Follow-up')
+
+class DeepReviewTests(unittest.TestCase):
+    def test_correction_only_in_long_conversations(self):
+        from paid_gemini import needs_deep_review
+        pairs = [["hello", "you forgot"]] * 4
+        self.assertFalse(needs_deep_review(json.dumps(dict(turns=pairs))))
+        pairs[-1] = ["You misunderstood", "ok"]
+        self.assertTrue(needs_deep_review(json.dumps(dict(turns=pairs))))
+        self.assertFalse(needs_deep_review(json.dumps(dict(turns=pairs[1:]))))
+        self.assertFalse(needs_deep_review("{}"))
+
+    def test_review_shares_budget_and_cannot_repeat(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "calls.db"
+            self.assertTrue(reserve_paid_call(path, 2, review=True))
+            self.assertFalse(reserve_paid_call(path, 2, review=True))
+            self.assertTrue(reserve_paid_call(path, 2))
+            self.assertFalse(reserve_paid_call(path, 2))
