@@ -4,11 +4,31 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
+import math
 
 from local_settings import setting
 
 PAID_DRAWING_MODEL = 'gemini-nano-banana-3'
-POINT_COST = {'gemini-4-neon': 15, 'gemini-4-hydrogen': 1, PAID_DRAWING_MODEL: 5}
+IMAGE_POINTS = 25
+MONTH_POINTS = 3000
+
+
+def text_points(model, inputs, outputs):
+    # 600 points/USD, including a 10% margin. Thinking counts as output.
+    factor = 2 if model == 'gemini-4-neon' else 1
+    return max(.01, math.ceil((inputs + 5 * outputs) * 99 * factor / 1000) / 100)
+
+
+def settle_text(path, day, reserved, model, usage):
+    inputs = getattr(usage, 'prompt_token_count', None)
+    total = getattr(usage, 'total_token_count', None)
+    if type(inputs) is not int or type(total) is not int or not 0 <= inputs <= total or total == 0:
+        return
+    actual = text_points(model, inputs, total - inputs)
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
+                   (actual - reserved, day))
+
 
 PAID_MODELS = {
     'drawing': (PAID_DRAWING_MODEL,),
@@ -35,17 +55,22 @@ def needs_deep_review(payload):
         return False
 
 
-def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0):
+def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None):
     """Count attempts before sending, even when an upstream response later fails."""
     if limit <= 0:
         return False
-    day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    day = day or datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     with closing(sqlite3.connect(path, timeout=5)) as connection, connection:
         connection.execute('CREATE TABLE IF NOT EXISTS daily_calls (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)')
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
         if cost < 0.01 or round(count + cost + leave, 2) > limit:
+            return False
+        monthly = connection.execute(
+            'SELECT COALESCE(SUM(calls),0) FROM daily_calls WHERE day LIKE ? AND length(day)=10',
+            (day[:7] + '-%',)).fetchone()[0]
+        if round(monthly + cost + leave, 2) > MONTH_POINTS:
             return False
         if review:
             marker = day + '/self-review'
@@ -71,9 +96,14 @@ async def generate_paid(bot, model, prompt, config, purpose):
     kwargs = {'review': True} if purpose == 'self-review' else {}
     if points > 0 and limit > 0:
         limit = min(points, 1000)
-        kwargs['cost'] = POINT_COST[model]
+        kwargs['day'] = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+        if model == PAID_DRAWING_MODEL:
+            kwargs['cost'] = IMAGE_POINTS
+        else:
+            size = len(prompt[:24000].encode()) + len(str(config.get('system_instruction','')).encode())
+            kwargs['cost'] = text_points(model, size + 64, min(config.get('max_output_tokens', 4096), 4096))
     if purpose == 'drawing-prompt':
-        kwargs['leave'] = POINT_COST[PAID_DRAWING_MODEL] if points > 0 else 1
+        kwargs['leave'] = IMAGE_POINTS if points > 0 else 1
     if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
         raise RuntimeError('Paid Gemini daily attempt limit reached')
@@ -86,5 +116,12 @@ async def generate_paid(bot, model, prompt, config, purpose):
     options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
                    http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
     print('[Paid Gemini]: Reserved one daily attempt;', purpose, model)
-    return await asyncio.wait_for(client.aio.models.generate_content(
+    response = await asyncio.wait_for(client.aio.models.generate_content(
         model=model, contents=prompt[:24000], config=bot.gemini_content_config(**options)), timeout=timeout)
+    if points > 0 and model != PAID_DRAWING_MODEL:
+        try:
+            await asyncio.to_thread(settle_text, usage, kwargs['day'], kwargs['cost'], model,
+                                    getattr(response, 'usage_metadata', None))
+        except sqlite3.Error:
+            print('[Paid Gemini] Settlement unavailable, retaining reservation')
+    return response

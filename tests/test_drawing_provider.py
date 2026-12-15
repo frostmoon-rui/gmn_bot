@@ -61,7 +61,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
                 await generate_drawing(object(), 'cat', 768, 1152)
             paid.assert_not_awaited()
 
-    async def test_banana_first_five_points_and_no_retry(self):
+    async def test_banana_first_twenty_five_points_and_no_retry(self):
         from paid_gemini import reserve_paid_call
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -74,7 +74,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
         settings = dict(GEMINI_RESEARCH_PAID_API_KEY='mock', GEMINI_PAID_DAILY_POINTS=100)
         with TemporaryDirectory() as folder:
             db = Path(folder) / 'budget.db'
-            self.assertTrue(reserve_paid_call(db, 100, cost=95))
+            self.assertTrue(reserve_paid_call(db, 100, cost=75))
             def reserve(path, limit, **kwargs):
                 return reserve_paid_call(db, limit, **kwargs)
             with patch('local_settings.setting', settings.get), patch('paid_gemini.setting', settings.get), \
@@ -113,12 +113,12 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
         settings = dict(GEMINI_RESEARCH_PAID_API_KEY='mock', GEMINI_PAID_DAILY_POINTS=100)
         with TemporaryDirectory() as folder:
             db = Path(folder) / 'budget.db'
-            self.assertTrue(reserve_paid_call(db, 100, cost=94))
+            self.assertTrue(reserve_paid_call(db, 100, cost=69))
             def reserve(path, limit, **kwargs):
                 return reserve_paid_call(db, limit, **kwargs)
             with patch('paid_gemini.setting', settings.get), patch('paid_gemini.reserve_paid_call', reserve):
                 self.assertEqual(await compose_prompt(bot, 'cat'), 'Detailed')
                 self.assertEqual(await compose_prompt(bot, 'cat'), 'cat')
             send.assert_awaited_once()
-            self.assertTrue(reserve_paid_call(db, 100, cost=5))
+            self.assertTrue(reserve_paid_call(db, 100, cost=25))
             self.assertFalse(reserve_paid_call(db, 100))

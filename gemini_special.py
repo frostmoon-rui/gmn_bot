@@ -59,7 +59,7 @@ async def assess(text, *, review=False):
     })
     try:
         data = await asyncio.wait_for(invoke(dict(model=DECISION, input=text[-1500:],
-            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}), 0.01, 2), 2.2)
+            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}), 0.15, 2), 2.2)
         scores = {k: data['answers'][k]['noul'] for k in questions}
         if all(type(v) in (float, int) and 0 <= v <= 1 for v in scores.values()):
             return scores
@@ -104,7 +104,7 @@ def parts(response, kind):
 
 
 async def make_video(prompt, seconds, picture=None):
-    if not 3 <= seconds <= 10 or not prompt:
+    if not 3 <= seconds <= 6 or not prompt:
         raise ValueError('Duration or prompt')
     content = prompt
     if picture:
@@ -114,7 +114,7 @@ async def make_video(prompt, seconds, picture=None):
         content = [dict(type='image', mime_type=mime, data=base64.b64encode(blob).decode()),
                    dict(type='text', text=prompt)]
     result = await invoke(dict(model=VIDEO, input=content, store=False,
-        response_format=dict(type='video', duration=f'{seconds}s')), seconds*10, 240)
+        response_format=dict(type='video', resolution='360p', duration=f'{seconds}s')), seconds*16, 240)
     for part in parts(result, 'video'):
         if part.get('mime_type') == 'video/mp4':
             video = base64.b64decode(part['data'], validate=True)
@@ -127,7 +127,7 @@ async def transcribe(audio, duration):
     if not 0 < duration <= 600 or not audio or len(audio)>18_000_000:
         raise ValueError('Unsupported recording')
     data = await invoke(dict(model=VOICE, store=False, input=[dict(type='audio',
-        mime_type='audio/mp3', data=base64.b64encode(audio).decode())]), .5*math.ceil(duration/60), 120)
+        mime_type='audio/mp3', data=base64.b64encode(audio).decode())]), 2.5*math.ceil(duration/60), 120)
     text = '\n'.join(p['text'] for p in parts(data,'text')).strip()
     if not text:
         raise ValueError('No transcript')

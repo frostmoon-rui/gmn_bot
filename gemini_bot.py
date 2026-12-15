@@ -2126,7 +2126,7 @@ async def handle_message_event(ws, data):
             await extensions.send(ws, msg_type, group_id, user_id, 'This feature requires paid media access.')
             return
         extensions.spawn(run_special(sys.modules[__name__], ws, data, special, raw_msg,
-                                     {'busy': 'Media processing is busy.', 'usage': 'Reply to audio or video with transcribe (up to 10 minutes), or to an image with generate video 5s description.', 'failed': 'Check media, duration or model access. Video supports 3 to 10 seconds.', 'budget': 'Not enough daily points.'}))
+                                     {'busy': 'Media processing is busy.', 'usage': 'Reply to audio or video with transcribe (up to 10 minutes), or to an image with generate video 5s description.', 'failed': 'Check media, duration or model access. Video supports 3 to 6 seconds.', 'budget': 'Not enough daily points.'}))
         return
     extension_reply = await extensions.command(cleaned_msg, ws, msg_type, group_id,
         user_id, is_master, is_whitelist, mentioned=addressed,

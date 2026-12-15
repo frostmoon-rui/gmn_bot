@@ -96,7 +96,7 @@ async def generate_drawing(bot, prompt, width, height, *, proxy="", api_key="", 
             fetch_pollinations_image, prompt, width, height, proxy=proxy, api_key=api_key,
         )
     ratio = aspect_ratio or ('2:3' if width < height else '3:2' if width > height else '1:1')
-    config = {'response_modalities': ['IMAGE'], 'image_config': {'aspect_ratio': ratio}}
+    config = {'response_modalities': ['IMAGE'], 'image_config': {'aspect_ratio': ratio, 'image_size': '1K'}}
     try:
         response = await generate_paid(bot, PAID_DRAWING_MODEL, prompt, config, 'drawing')
     except Exception as error:

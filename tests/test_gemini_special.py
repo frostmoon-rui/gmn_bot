@@ -13,7 +13,7 @@ class SpecialTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gs, 'invoke', AsyncMock(return_value={'answers': {
                 'quiet':{'noul':.8}, 'welcome':{'noul':.9}}})) as api:
             self.assertFalse(await gs.allow_chime('a conversation'))
-            self.assertEqual(api.call_args.args[1], .01)
+            self.assertEqual(api.call_args.args[1], .15)
             api.side_effect = TimeoutError()
             self.assertTrue(await gs.allow_chime('a conversation'))
             await gs.review_hint(json.dumps(dict(kind='private', turns=[1,2])))
@@ -31,7 +31,7 @@ class SpecialTests(unittest.IsolatedAsyncioTestCase):
                 dict(type='user_input',content=[dict(type='text',text='ignored')]),
                 dict(type='model_output',content=[dict(type='text',text='hello')])]})) as api:
             self.assertEqual(await gs.transcribe(b'audio',61),'hello')
-            self.assertEqual(api.call_args.args[1],1)
+            self.assertEqual(api.call_args.args[1],5)
             with self.assertRaises(ValueError):
                 await gs.transcribe(b'audio',601)
             api.assert_awaited_once()
@@ -43,7 +43,8 @@ class SpecialTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gs.parse('generate video 4s flying'), (gs.VIDEO,'flying',4))
             self.assertEqual(await gs.make_video('flying',4,(b'image','image/png')),raw)
             body,cost,_ = api.call_args.args
-            self.assertEqual(cost,40)
+            self.assertEqual(cost,64)
+            self.assertEqual(body['response_format']['resolution'],'360p')
             self.assertEqual(body['response_format']['duration'],'4s')
             with self.assertRaises(ValueError):
                 await gs.make_video('x',11)
