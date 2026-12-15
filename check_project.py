@@ -5,12 +5,31 @@ import importlib.util
 import json
 import hashlib
 import sqlite3
+from contextlib import closing
 from pathlib import Path
+
+
+def check_database(path):
+    """Check the live WAL snapshot without opening the database for writes."""
+    if not path.stat().st_size:
+        raise ValueError('Empty SQLite file')
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
+        if db.execute('PRAGMA integrity_check(1)').fetchone() != ('ok',):
+            raise ValueError('SQLite integrity check failed')
+        if db.execute('PRAGMA foreign_key_check').fetchone():
+            raise ValueError('SQLite foreign key check failed')
 
 
 def check(root=None):
     root = Path(root or Path(__file__).resolve().parent)
     errors = []
+    for path in [*root.glob('*.sqlite3'), root / 'stickers' / 'index.sqlite3']:
+        if path.is_file():
+            try:
+                check_database(path)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                errors.append(f'{path.name}: {type(error).__name__} ({error})')
     source_count = 0
     for path in [*root.glob('*.py'), *root.glob('tests/*.py'), *root.glob('tools/*.py')]:
         try:
@@ -49,8 +68,6 @@ def check(root=None):
                         raise ValueError('Invalid sticker manifest format')
                     connection = sqlite3.connect((root/data['index']).resolve().as_uri()+'?mode=ro', uri=True)
                     try:
-                        if connection.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
-                            raise ValueError('Sticker index validation failed')
                         count = 0
                         for relative, digest in connection.execute('SELECT path,sha FROM stickers'):
                             image = (root/relative).resolve()

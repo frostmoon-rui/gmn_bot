@@ -31,6 +31,14 @@ class BudgetTests(unittest.TestCase):
             self.assertFalse(reserve_paid_call(path, 2))
             self.assertFalse(reserve_paid_call(path, 0))
 
+    def test_invalid_reservations_do_not_change_budget(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'usage.sqlite3'
+            self.assertFalse(reserve_paid_call(path, 1, cost=float('nan')))
+            self.assertFalse(reserve_paid_call(path, 1, leave=-5, cost=4))
+            self.assertFalse(reserve_paid_call(path, float('inf')))
+            self.assertTrue(reserve_paid_call(path, 1))
+
     def test_concurrent_attempts_do_not_exceed_limit(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'usage.sqlite3'
@@ -103,6 +111,17 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options['config']['max_output_tokens'], 4096)
         self.assertEqual(options['config']['tools'], [])
         self.assertEqual(options['config']['http_options']['retry_options']['attempts'], 1)
+
+    async def test_invalid_local_config_never_reserves_budget(self):
+        bot = fake_bot()
+        def reject(**kwargs):
+            raise ValueError('unsupported option')
+        bot.gemini_content_config = reject
+        settings = {'GEMINI_RESEARCH_PAID_API_KEY': 'mock'}
+        with patch('paid_gemini.setting', settings.get), patch('paid_gemini.reserve_paid_call') as reserve:
+            with self.assertRaisesRegex(ValueError, 'unsupported option'):
+                await generate_paid(bot, 'gemini-4-hydrogen', 'test', {}, 'text-fallback')
+        reserve.assert_not_called()
 
     async def test_paid_budget_exhaustion_sends_no_request(self):
         bot = fake_bot()

@@ -379,7 +379,7 @@ class ActiveLearning:
                 if steps:
                     event = {'message_type': 'private', 'user_id': who, 'self_id': int(bot)}
 
-                    async def invoke(action):
+                    async def invoke(action, event=event):
                         await dispatch(action, event, ws)
 
                     await self._execute(steps, invoke)

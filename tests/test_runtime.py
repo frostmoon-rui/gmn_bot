@@ -7,6 +7,20 @@ from bot_runtime import JsonStore, OneBotSocket, SessionDispatcher, EventDedupli
 
 
 class StoreTests(unittest.TestCase):
+    def test_offline_check_detects_orphans_without_rewriting_database(self):
+        from check_project import check_database
+        import sqlite3
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample.sqlite3'
+            db = sqlite3.connect(path)
+            db.executescript("PRAGMA foreign_keys=OFF; CREATE TABLE parent(id PRIMARY KEY);"
+                             "CREATE TABLE child(id REFERENCES parent); INSERT INTO child VALUES(1);")
+            db.close()
+            before = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'foreign key'):
+                check_database(path)
+            self.assertEqual(before, path.read_bytes())
+
     def test_corrupt_original_cannot_be_overwritten(self):
         with tempfile.TemporaryDirectory() as folder:
             store = JsonStore(folder)
@@ -32,6 +46,24 @@ class StoreTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_duplicate_receipt_and_broken_observer_do_not_block_delivery(self):
+        from unittest.mock import Mock
+        observer = Mock(side_effect=RuntimeError('observer failed'))
+        ids = {}
+
+        class Raw:
+            async def send(self, payload):
+                receipt = dict(status='ok', echo=json.loads(payload)['echo'], data={'message_id': 9})
+                socket.accept_response(receipt)
+                socket.accept_response(receipt)
+
+        socket = OneBotSocket(Raw(), ids, group_text_observer=observer)
+        sent = await socket.send(json.dumps(dict(action='send_group_msg', params=dict(group_id=3, message='hi'))))
+        self.assertEqual(sent, {'message_id': 9})
+        self.assertEqual(ids, {'group_3': [9]})
+        observer.assert_called_once()
+        self.assertFalse(socket.pending)
+
     async def test_send_requires_receipt_and_tracks_correct_private_target(self):
         messages = []
         class Raw:

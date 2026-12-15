@@ -3077,7 +3077,7 @@ async def main():
                         features.note_group_arrival(data['group_id'],data['user_id'],raw,line,directed)
                     if data.get('post_type') == 'message' and quick_reply(ws, data):
                         continue
-                    accepted = dispatcher.submit(session, lambda data=data: handle_message_event(ws, data))
+                    accepted = dispatcher.submit(session, lambda data=data, ws=ws: handle_message_event(ws, data))
                     if not accepted:
                         print('[Message rate limit]: Session queue full; message ignored', session)
 

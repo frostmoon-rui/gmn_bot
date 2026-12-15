@@ -245,10 +245,10 @@ class AutonomyBridge:
             if self.suspended or not ws or not getattr(ws, "self_id", None):
                 continue
 
-            def permitted(candidate):
+            def permitted(candidate, ws=ws):
                 return not self.suspended and socket() is ws and not getattr(ws, "closed", False) and allowed(ws, candidate)
 
-            async def send(candidate, text):
+            async def send(candidate, text, ws=ws, permitted=permitted):
                 if permitted(candidate):
                     return await deliver(ws, candidate, text)
 

@@ -345,7 +345,7 @@ class Painter:
         for axis_index, (unit, members) in enumerate(groups):
             values = [row.get(key) for row in rows for key in members if row.get(key) is not None]
             low, high = scale_bounds(values, unit, zero=unit not in {'°C','hPa','°'})
-            def yy(value):
+            def yy(value, low=low, high=high):
                 return base-(value-low)/(high-low)*(base-top)
             for tick in axis_ticks(low, high, unit):
                 height = yy(tick)

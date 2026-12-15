@@ -255,6 +255,22 @@ class OpenMusicTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(backing.source, message)
             self.assertNotIn(release.source, message)
 
+    async def test_card_direct_link_then_matching_mirror(self):
+        card = Release('Sample', 'Artist', '', 'https://music.163.com/song?id=1')
+        mirror = Release('Sample', 'Artist', '', 'https://i2.y.qq.com/a/song/Example')
+        with tempfile.TemporaryDirectory() as folder:
+            ffmpeg = Path(folder, 'ffmpeg')
+            ffmpeg.touch()
+            official = SimpleNamespace(qq_key='test', search=lambda *_: [mirror])
+            bot = OpenMusic(ffmpeg, None, AsyncMock(), official=official, qqmusic_browser=True)
+            for winner, attempts in [(card, [card]), (mirror, [None, mirror])]:
+                with patch.object(bot, '_deliver_group', AsyncMock(side_effect=attempts)) as deliver:
+                    await bot._search('key', None, 'group', 20, 30, 'Sample - Artist', card_link=card)
+                self.assertEqual(deliver.await_count, len(attempts))
+                self.assertEqual(deliver.await_args_list[0].args[4], [card])
+                self.assertTrue(deliver.await_args_list[0].kwargs['show_get_hint'])
+                self.assertEqual(bot.results['key'][1][0][0], winner)
+
     async def test_qq_audio_failure_tries_matching_public_platform_and_sends_once(self):
         from media_separation import MediaError
 

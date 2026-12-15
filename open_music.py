@@ -1046,6 +1046,7 @@ class OpenMusic:
         if configured:
             track = configured[1]
             query = f'{track.title} - {track.creator}'
+        show_get_hint = self._pending(key) is None
         if card_link and self.ffmpeg and self.ffmpeg.is_absolute() and self.ffmpeg.is_file():
             winner = await self._deliver_group(ws, kind, group, user, [card_link], file_only=file_only,
                                                show_get_hint=show_get_hint, tried=tried, removed=removed)
@@ -1055,7 +1056,6 @@ class OpenMusic:
             # A richer catalog entry for this exact URL can still validate a playable recording by duration.
             if not card_link.duration:
                 tried.discard(card_link.source)
-        show_get_hint = self._pending(key) is None
         qq_candidates = []
         literal_match = False
         if (self.qqmusic_browser and self.official and self.official.qq_key

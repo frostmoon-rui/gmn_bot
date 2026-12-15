@@ -195,6 +195,16 @@ class OneBotSocket:
         if not entry:
             return True
         future, request = entry
+        if future.done():
+            return True
+        future.set_result(data)
+        try:
+            self._index_receipt(request, data)
+        except Exception as error:
+            print('[Receipt indexing failed]', type(error).__name__)
+        return True
+
+    def _index_receipt(self, request, data):
         if data.get('status') == 'ok' and data.get('retcode', 0) == 0:
             result = data.get('data') or {}
             message_id = result.get('message_id') if isinstance(result, dict) else None
@@ -206,7 +216,10 @@ class OneBotSocket:
                         print('[Image receipt indexing failed]:', type(error).__name__)
                 params = request['params']
                 if self.group_text_observer is not None and 'group_id' in params:
-                    self.group_text_observer(params['group_id'], params.get('message', ''))
+                    try:
+                        self.group_text_observer(params['group_id'], params.get('message', ''))
+                    except Exception as error:
+                        print('[Group observer failed]', type(error).__name__)
                 session = 'group_' + str(params['group_id']) if 'group_id' in params else 'private_' + str(params['user_id'])
                 records = self.message_ids.setdefault(session, [])
                 records.append(message_id)
@@ -225,9 +238,6 @@ class OneBotSocket:
                     if len(self.message_cache) > 1500:
                         for key in list(self.message_cache)[:300]:
                             self.message_cache.pop(key, None)
-        if not future.done():
-            future.set_result(data)
-        return True
 
     def close_pending(self):
         self.closed = True

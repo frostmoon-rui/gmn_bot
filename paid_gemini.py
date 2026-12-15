@@ -57,7 +57,8 @@ def needs_deep_review(payload):
 
 def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None):
     """Count attempts before sending, even when an upstream response later fails."""
-    if limit <= 0:
+    if (not all(type(x) in (int, float) and math.isfinite(x) for x in (limit, cost, leave))
+            or limit <= 0 or leave < 0 or cost < 0.01):
         return False
     day = day or datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     with closing(sqlite3.connect(path, timeout=5)) as connection, connection:
@@ -65,7 +66,7 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None):
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
-        if cost < 0.01 or round(count + cost + leave, 2) > limit:
+        if round(count + cost + leave, 2) > limit:
             return False
         monthly = connection.execute(
             'SELECT COALESCE(SUM(calls),0) FROM daily_calls WHERE day LIKE ? AND length(day)=10',
@@ -106,6 +107,14 @@ async def generate_paid(bot, model, prompt, config, purpose):
             kwargs['cost'] = text_points(model, size + 64, min(config.get('max_output_tokens', 4096), 4096))
     if purpose == 'drawing-prompt':
         kwargs['leave'] = IMAGE_POINTS if points > 0 else 1
+    timeout = {'text-fallback': 12, 'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
+    options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
+                   http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
+    if purpose == 'drawing':
+        options.pop('max_output_tokens', None)
+    elif purpose in ('self-review', 'drawing-prompt', 'text-fallback'):
+        options['thinking_config'] = {'thinking_level': 'LOW'}
+    request_config = bot.gemini_content_config(**options)
     if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
         raise RuntimeError('Paid Gemini daily attempt limit reached')
@@ -114,16 +123,9 @@ async def generate_paid(bot, model, prompt, config, purpose):
         from google import genai
         client = genai.Client(api_key=key)
         bot._paid_research_client = client
-    timeout = {'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
-    options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
-                   http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
-    if purpose == 'drawing':
-        options.pop('max_output_tokens', None)
-    elif purpose in ('self-review', 'drawing-prompt', 'text-fallback'):
-        options['thinking_config'] = {'thinking_level': 'LOW'}
     print('[Paid Gemini]: Reserved one daily attempt;', purpose, model)
     response = await asyncio.wait_for(client.aio.models.generate_content(
-        model=model, contents=prompt[:24000], config=bot.gemini_content_config(**options)), timeout=timeout)
+        model=model, contents=prompt[:24000], config=request_config), timeout=timeout)
     if points > 0 and model != PAID_DRAWING_MODEL:
         try:
             await asyncio.to_thread(settle_text, usage, kwargs['day'], kwargs['cost'], model,
