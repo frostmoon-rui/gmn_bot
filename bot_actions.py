@@ -28,6 +28,7 @@ SCHEMAS = {
     'get_track': {'number': (str, 1), 'format': (str, 8)},
     'download_audio': {'url': (str, 2040)},
     'separate_audio': {'url': (str, 2040), 'format': (str, 8)},
+    'speak': {'text': (str, 300)},
     'help': {}, 'status': {}, 'earthquake': {}, 'food_map': {}, 'sources': {}, 'sticker': {},
     'reminder': {'when': (str, 60), 'content': (str, 300)}, 'reminders': {},
     'cancel_reminder': {'id': (str, 8)}}
@@ -54,6 +55,7 @@ play_music {query: exact song title, optionally SONG - ARTIST}; use this when th
 get_track {number: '1'|'2'|'3', format: default|file}; select a numbered result only when the current speaker says which one.
 download_audio {url: exact media URL from the current message, or omit for the quoted attachment};
 separate_audio {url: exact media URL from the current message, or omit for an attached or quoted file, format: default|voice}.
+speak {text: short spoken reply in persona, up to 300 characters}; use this when the current speaker asks you to speak aloud or send a voice message.
 Use the audio actions only for explicit requests. Ask for a link or attachment when missing. Preserve title and version qualifiers.
 help {}; status {}; earthquake {}; food_map {}; sources {}; sticker {};
 reminder {when: explicit reminder time, content};
@@ -99,6 +101,8 @@ def parse_action(text):
         return None
     if tool=='image' and not args.get('prompt','').strip():
         return None
+    if tool=='speak' and not args.get('text','').strip():
+        return None
     if tool=='celestial_weather' and not args.get('body', '').strip():
         return None
     if tool=='weather' and args.get('target','today') not in {'today','tomorrow'}:
@@ -134,7 +138,7 @@ def parse_action(text):
 
 REQUIRED = {
     'celestial_weather': ('body',), 'search': ('query',), 'research': ('query',), 'image': ('prompt',),
-    'play_music': ('query',), 'get_track': ('number',),
+    'play_music': ('query',), 'get_track': ('number',), 'speak': ('text',),
     'weather_map': ('product',), 'weather_chart': ('product',),
     'map': ('operation', 'query'), 'reminder': ('when', 'content'),
     'cancel_reminder': ('id',)
@@ -156,6 +160,7 @@ TOOL_DESCRIPTIONS = {
     'get_track': 'Select an explicit result number from this speaker’s recent music search.',
     'download_audio': 'Extract audio from an explicit URL in the current message or the quoted media attachment.',
     'separate_audio': 'Separate vocals and accompaniment for the current speaker’s media. Use voice only when requested.',
+    'speak': 'Synthesize a short shota-voice spoken reply and send it as a QQ voice message when requested.',
     'help': 'Show the available bot commands.',
     'status': 'Show bot status.',
     'earthquake': 'Get recent earthquake reports.',
@@ -244,7 +249,7 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
         request = getattr(bot, 'request_evolution', None)
         if kind == "private" and not group and user and user == getattr(bot, "MASTER_QQ", None) and request:
             if request(ws.self_id):
-                await reply('Requested a review of the wish list. Development starts only if the checks pass.')
+                await reply('已请开发流程检查愿望单。通过门槛才会开始。')
         return
     if tool=='community_map':
         await reply(await ext.community.command('heatmap '+args.get('scope','china'),ws,kind,group,user,True,ext.send))
@@ -310,6 +315,15 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
             await bot.send_multiline_messages(ws,'send_group_msg' if kind=='group' else 'send_private_msg',
                 {'group_id' if kind=='group' else 'user_id':group if kind=='group' else user},output)
         return
+    if tool=='speak':
+        from tts_voice import synthesize_voice, to_cq_record
+        audio_path, engine = await synthesize_voice(args['text'])
+        if audio_path:
+            print(f'[TTS]: synthesized via {engine} -> {audio_path.name}')
+            await reply(to_cq_record(audio_path))
+        else:
+            await reply('这次没能合成出语音，请稍后再试喵。')
+        return
     if tool=='website':
         command='website screenshot:'+args.get('page','home')+' '+args.get('language',getattr(bot.features,'language','en'))+' '+args.get('theme','dark')
     elif tool=='map':
@@ -317,7 +331,8 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
     elif tool=='research':
         command=commands['research']+':'+args['query']
     elif tool=='reminder':
-        command=commands['reminder']+' '+args['when']+' '+args['content']
+        from localized_actions import reminder_when
+        command=commands['reminder']+' '+reminder_when(args['when'])+' '+args['content']
     elif tool=='cancel_reminder':
         command=commands['cancel_reminder']+' '+args['id']
     else:
