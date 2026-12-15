@@ -139,7 +139,7 @@ class GeminiRoute:
         last_error = None
         if self.cooldown.get((model, kind), 0) <= time.monotonic():
             try:
-                return await self._free(model, contents, opts, 3 if structured else 5, check, kind)
+                return await self._free(model, contents, opts, 5 if structured else 10, check, kind)
             except Exception as error:
                 last_error = error
 
@@ -165,7 +165,7 @@ class GeminiRoute:
         ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]
         for name in ready[:1 if structured else 2]:
             try:
-                reply = await self._free(name, contents, opts, 2.5 if structured else 3, check, kind)
+                reply = await self._free(name, contents, opts, 4 if structured else 7, check, kind)
             except Exception as error:
                 last_error = error
                 continue
@@ -183,7 +183,7 @@ class GeminiRoute:
         started = time.monotonic()
         try:
             answer = await asyncio.wait_for(
-                self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), 2 if structured else 6)
+                self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), 6 if structured else 15)
             result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
         except Exception as error:
             self._record(('mimo', kind), started, error)
