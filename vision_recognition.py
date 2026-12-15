@@ -76,8 +76,7 @@ class VisionRecognizer:
 
     @staticmethod
     def is_vision_model(name):
-        excluded = ('pro', 'image', 'tts', 'audio', 'live', 'omni', 'embedding', 'transcribe', 'robotics')
-        return name.startswith('gemini-') and 'flash' in name and not any(word in name.lower() for word in excluded)
+        return name in ('gemini-4-hydrogen', 'gemini-4-neon')
 
     async def record_success(self, model, latency):
         async with self.state_lock:

@@ -52,8 +52,11 @@ class BackoffTests(unittest.IsolatedAsyncioTestCase):
         generate=AsyncMock(side_effect=[QuotaError(),SimpleNamespace(text='OK.'),SimpleNamespace(text='OK.')])
         bot=SimpleNamespace(client=SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate))),
                             gemini_content_config=lambda **kw:kw)
-        with patch('gemini_research.time.monotonic',return_value=100):
+        bot.RESEARCH_PAID_ENABLED=True
+        async def backup(bot, model, prompt, config, purpose):
+            return await generate(model=model)
+        with patch('paid_gemini.generate_paid', backup), patch('gemini_research.time.monotonic',return_value=100):
             await generate_research(bot,'initial',purpose='research-plan')
             await generate_research(bot,'followup',purpose='research-plan')
         self.assertEqual([call.kwargs['model'] for call in generate.call_args_list],
-                         ['gemini-4-argon','gemini-3.8-flash','gemini-3.8-flash'])
+                         ['gemini-4-neon','gemini-4-hydrogen','gemini-4-hydrogen'])

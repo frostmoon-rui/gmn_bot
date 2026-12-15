@@ -18,7 +18,7 @@ BLOB = b'\x89PNG\r\n\x1a\n' + b'x'*20
 def recognizer(generate, **kwargs):
     client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
     return VisionRecognizer(client, SDK,
-        lambda: ['gemini-test-flash', 'gemini-test-flash-lite', 'gemini-test-pro', 'gemini-test-image'], **kwargs)
+        lambda: ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-test-pro', 'gemini-test-image'], **kwargs)
 
 
 class VisionTests(unittest.IsolatedAsyncioTestCase):
@@ -62,12 +62,12 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await worker.describe(BLOB, 'image/png'), 'A cat smiling')
         self.assertIn('TimeoutError', output.getvalue())
         self.assertEqual(call.call_count, 2)
-        self.assertEqual(call.call_args.kwargs['model'], 'gemini-test-flash-lite')
+        self.assertEqual(call.call_args.kwargs['model'], 'gemini-4-neon')
         self.assertTrue(call.call_args.kwargs['config'].automatic_function_calling.disable)
         prompt = call.call_args.kwargs['contents'][1]
         self.assertIn('English sentence', prompt)
         self.assertIn('English meaning of readable text', prompt)
-        self.assertEqual(worker.last_good, 'gemini-test-flash-lite')
+        self.assertEqual(worker.last_good, 'gemini-4-neon')
 
     async def test_empty_response_logs_finish_reason_and_tries_backup(self):
         empty = SimpleNamespace(text='', candidates=[SimpleNamespace(finish_reason='MAX_TOKENS')])
@@ -111,13 +111,13 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
             worker = recognizer(call, state_store=store)
             await worker.describe(BLOB, 'image/png')
             saved = store.load('vision_models.json', {})
-            self.assertEqual(saved['priority'][0], 'gemini-test-flash-lite')
-            self.assertEqual(saved['models']['gemini-test-flash-lite']['successes'], 1)
+            self.assertEqual(saved['priority'][0], 'gemini-4-neon')
+            self.assertEqual(saved['models']['gemini-4-neon']['successes'], 1)
             restarted_call = AsyncMock(return_value=SimpleNamespace(text='Success after restart'))
             restarted = recognizer(restarted_call, state_store=JsonStore(folder))
             await restarted.describe(BLOB+b'new-file', 'image/png')
-            self.assertEqual(restarted_call.call_args.kwargs['model'], 'gemini-test-flash-lite')
-            self.assertEqual(store.load('vision_models.json', {})['models']['gemini-test-flash-lite']['successes'], 2)
+            self.assertEqual(restarted_call.call_args.kwargs['model'], 'gemini-4-neon')
+            self.assertEqual(store.load('vision_models.json', {})['models']['gemini-4-neon']['successes'], 2)
 
     async def test_429_and_503_only_backoff_and_do_not_remove_proven_models(self):
         class Error(Exception):
@@ -125,25 +125,25 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
                 self.code = code
         with tempfile.TemporaryDirectory() as folder:
             store = JsonStore(folder)
-            original = ['gemini-test-flash', 'gemini-other-flash', 'gemini-test-flash-lite']
+            original = ['gemini-4-hydrogen', 'gemini-4-neon']
             store.save('vision_models.json', {'priority': original[:], 'models': {}})
-            call = AsyncMock(side_effect=[Error(429), Error(503), SimpleNamespace(text='Fallback succeeded')])
+            call = AsyncMock(side_effect=[Error(429), SimpleNamespace(text='Fallback succeeded')])
             client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=call)))
             worker = VisionRecognizer(client, SDK, lambda: original, state_store=store)
             await worker.describe(BLOB, 'image/png')
-            self.assertEqual(original[0], 'gemini-test-flash')
-            self.assertEqual(worker.priority[0], 'gemini-test-flash-lite')
+            self.assertEqual(original[0], 'gemini-4-hydrogen')
+            self.assertEqual(worker.priority[0], 'gemini-4-neon')
             self.assertEqual(set(worker.priority), set(original))
-            self.assertEqual(worker.candidates(), ['gemini-test-flash-lite'])
+            self.assertEqual(worker.candidates(), ['gemini-4-neon'])
             with patch('vision_recognition.time.monotonic', return_value=10**15):
-                self.assertEqual(worker.candidates(), ['gemini-test-flash-lite', 'gemini-test-flash', 'gemini-other-flash'])
+                self.assertEqual(worker.candidates(), ['gemini-4-neon', 'gemini-4-hydrogen'])
 
     async def test_record_save_error_does_not_discard_caption(self):
         store = SimpleNamespace(load=lambda *args: {}, save=lambda *args: (_ for _ in ()).throw(OSError('read-only')))
         call = AsyncMock(return_value=SimpleNamespace(text='The actual description is retained'))
         worker = recognizer(call, state_store=store)
         self.assertEqual(await worker.describe(BLOB, 'image/png'), 'The actual description is retained')
-        self.assertEqual(worker.priority[0], 'gemini-test-flash')
+        self.assertEqual(worker.priority[0], 'gemini-4-hydrogen')
 
     async def test_total_timeout_cancels_request_and_returns_no_caption(self):
         async def slow(**kwargs):

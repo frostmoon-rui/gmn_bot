@@ -42,3 +42,40 @@ def sleep_update(features, group, user, action, now):
     elif action == 1:
         records.pop(key, None)
     return sum(other_group == group for other_group, _ in records)
+
+
+_weather_pending = set()
+_weather_sent = {}
+
+
+def note_forecast(user, day, result):
+    """Track local sends independently of region updates. No location in logs."""
+    key = str(user)
+    if result is False:
+        status = 'render failed'
+    elif result is None:
+        status = 'delivery uncertain'
+    elif _weather_sent.get(key) == day:
+        status = 'duplicate dispatch'
+    else:
+        status = 'dispatched'
+    if result is not False:
+        _weather_sent[key] = day
+    print('[Automatic forecast]', status)
+    return status
+
+
+def claim_weather(user, profile, day):
+    """One automatic forecast per person across chats, before the first await."""
+    groups = profile.get('last_greet_by_group')
+    key = (str(user), day)
+    if (key in _weather_pending or _weather_sent.get(str(user)) == day or profile.get('last_greet_date') == day
+            or (isinstance(groups, dict) and day in groups.values())):
+        print("[Automatic forecast] duplicate prevented")
+        return False
+    _weather_pending.add(key)
+    return True
+
+
+def release_weather(user, day):
+    _weather_pending.discard((str(user), day))

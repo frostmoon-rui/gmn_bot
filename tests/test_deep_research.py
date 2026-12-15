@@ -55,7 +55,9 @@ class ResearchTests(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(AVAILABLE_RESEARCH_MODELS=['gemini-4-argon', 'gemini-3.1-pro-preview'],
                               client=SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate))),
                               gemini_content_config=lambda **kwargs: kwargs)
-        self.assertEqual(await gemini_plan(bot, 'Question'), [task()])
+        bot.RESEARCH_PAID_ENABLED = True
+        with patch('paid_gemini.generate_paid', generate):
+            self.assertEqual(await gemini_plan(bot, 'Question'), [task()])
         self.assertEqual(generate.await_count, 2)
 
     async def test_initial_plan_and_gap_review_retrieve_deduplicated_pages(self):

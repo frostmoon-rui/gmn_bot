@@ -19,30 +19,22 @@ OPENAI_RETIRED = re.compile(r'^(?:gpt-3\.5(?:-|$)|gpt-4(?:-|$)|gpt-4\.1-nano(?:-
 GEMINI_RETIRED = frozenset({
     'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3.0-pro-preview', 'gemini-3.7-flash',
 })
-GEMINI_CHAT_DEFAULTS = (
-    'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash',
-    'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite',
-)
-GEMINI_ORGANIZER_DEFAULTS = (
-    'gemini-4-neon', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.1-pro-preview',
-)
-GEMINI_PLANNER_FALLBACKS = ('gemini-3.6-flash', 'gemini-3.5-flash-lite')
-GEMINI_LIGHT_DEFAULT = 'gemini-3.5-flash-lite'
+GEMINI_CHAT_DEFAULTS = ('gemini-4-hydrogen',)
+GEMINI_ORGANIZER_DEFAULTS = ('gemini-4-neon',)
+GEMINI_PLANNER_FALLBACKS = ()
+GEMINI_LIGHT_DEFAULT = 'gemini-4-hydrogen'
 
 
 def light_gemini_models(models):
-    available = list(dict.fromkeys(name for name in models if name not in GEMINI_RETIRED))
-    return sorted(available, key=lambda name: ('flash' not in name, 'lite' not in name, 'preview' in name))
-
+    return [name for name in (*GEMINI_CHAT_DEFAULTS, *GEMINI_ORGANIZER_DEFAULTS) if name in models]
 
 
 async def review_with_backup(models, attempt):
     import asyncio
     candidates = light_gemini_models(models)
-    flashes = [m for m in candidates if 'flash' in m]
-    for model in (flashes[:2] or candidates[:1]):
+    for model in candidates[:2]:
         try:
-            text = await asyncio.wait_for(attempt(model), 4)
+            text = await asyncio.wait_for(attempt(model), 7.8)
             if text and isinstance(parsed := json.loads(text), dict) and parsed:
                 return text
         except Exception as error:

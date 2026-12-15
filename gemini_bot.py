@@ -246,7 +246,8 @@ if TARGET_PROXY:
     os.environ["HTTPS_PROXY"] = TARGET_PROXY
     os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+from gemini_route import GeminiRoute
+client = GeminiRoute(genai.Client(api_key=GEMINI_API_KEY), sys.modules[__name__])
 AVAILABLE_CHAT_MODELS = []
 AVAILABLE_ORGANIZER_MODELS = []
 AVAILABLE_RESEARCH_MODELS = []
@@ -470,10 +471,10 @@ def init_chat_models():
     fallback = (*AVAILABLE_CHAT_MODELS, *AVAILABLE_ORGANIZER_MODELS,
                 *GEMINI_CHAT_DEFAULTS, *GEMINI_ORGANIZER_DEFAULTS)
     names = discover('gemini', GEMINI_API_KEY, 'https://generativelanguage.googleapis.com/v1beta', fallback, TARGET_PROXY)
-    names = [name for name in names if name not in GEMINI_RETIRED]
-    AVAILABLE_CHAT_MODELS = [name for name in names if (name == 'gemini-4-hydrogen' or 'flash' in name or 'lite' in name) and not is_research_model(name)]
-    AVAILABLE_ORGANIZER_MODELS = rank_research_models(names)
-    AVAILABLE_RESEARCH_MODELS = [name for name in ('gemini-4-argon', 'gemini-3.8-flash', *GEMINI_PLANNER_FALLBACKS) if name in names]
+    names = [n for n in names if n in (*GEMINI_CHAT_DEFAULTS, *GEMINI_ORGANIZER_DEFAULTS)]
+    AVAILABLE_CHAT_MODELS = list(GEMINI_CHAT_DEFAULTS)
+    AVAILABLE_ORGANIZER_MODELS = list(GEMINI_ORGANIZER_DEFAULTS)
+    AVAILABLE_RESEARCH_MODELS = list(GEMINI_ORGANIZER_DEFAULTS)
     print('[Gemini chat candidates]:', AVAILABLE_CHAT_MODELS)
     print('[Gemini organizer candidates]:', AVAILABLE_ORGANIZER_MODELS)
     print('[Gemini scoped research candidates]:', AVAILABLE_RESEARCH_MODELS)
@@ -543,7 +544,7 @@ async def verify_gemini_models(startup_only: bool = False):
         async with semaphore:
             try:
                 response = await asyncio.wait_for(
-                    client.aio.models.generate_content(
+                    client.raw.aio.models.generate_content(
                         model=model_name,
                         contents="Reply with OK.",
                         config=gemini_content_config(max_output_tokens=4)
@@ -2477,39 +2478,26 @@ async def handle_message_event(ws, data):
                                      AVAILABLE_CHAT_MODELS, now, period, 'en', greeting_reply)
 
     if user_reg and (daily_weather or (morning_greeting and period == 1)):
-        group_key = str(group_id)
-        last_greets = user_reg.get("last_greet_by_group")
-        if not isinstance(last_greets, dict):
-            last_greets = {}
-            user_reg["last_greet_by_group"] = last_greets
-
-        # Retain only today's greeting records.
-        stale_groups = [gk for gk, gdate in list(last_greets.items()) if gdate != today_str]
-        if stale_groups:
-            for gk in stale_groups:
-                del last_greets[gk]
-            await save_json_data_async(REGIONS_FILE, regions_data)
-
-        if user_reg.get("last_greet_date") != today_str:
-            user_reg["last_greet_date"] = ""
-
-        if last_greets.get(group_key) != today_str or daily_weather:
+        from time_interactions import claim_weather, release_weather, note_forecast
+        if not claim_weather(user_id, user_reg, today_str):
+            return
+        try:
             loc = user_reg.get("location", "")
             if loc and loc not in ["your area", "unknown", "\u6240\u5728\u5730\u533a", "\u672a\u77e5"]:
-                # Prefer fresh weather; use the latest cache only if retrieval fails.
                 w_data = await fetch_weather_info(loc)
-
                 if w_data:
-                    m_clean = extensions.weather_report(w_data, target='morning', important=str(user_id) in extensions.important)
-                    if greeting:
-                        await extensions.send(ws, msg_type, group_id, user_id, greeting_reply)
-                    await extensions.send_weather(ws, msg_type, group_id, user_id, m_clean)
-
-                    # Record and save today's greeting only after successful delivery so failed attempts can retry.
-                    last_greets[group_key] = today_str
-                    user_reg["last_greet_date"] = today_str
-                    await save_json_data_async(REGIONS_FILE, regions_data)
+                    report = extensions.weather_report(w_data, target='morning', important=str(user_id) in extensions.important)
+                    delivered = await extensions.send_weather(ws, msg_type, group_id, user_id, report)
+                    status = note_forecast(user_id, today_str, delivered)
+                    if autonomy is not None and addressed and cleaned_msg:
+                        autonomy.observe(data, cleaned_msg, 'Automatic forecast: ' + status, addressed, learner)
+                    if delivered is not False:
+                        user_reg["last_greet_by_group"] = {str(group_id): today_str}
+                        user_reg["last_greet_date"] = today_str
+                        await save_json_data_async(REGIONS_FILE, regions_data)
                     return
+        finally:
+            release_weather(user_id, today_str)
 
     if msg_type == 'group' and not is_talking_to_other:
         from time_interactions import sleep_update

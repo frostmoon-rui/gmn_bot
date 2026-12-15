@@ -455,7 +455,7 @@ class Extensions:
         except Exception as error:
             print('[Weather image unavailable]:', type(error).__name__)
             await deliver({'type': 'text', 'data': {'text': self.admins.phrasing(image_notice, user)}}, True)
-            return
+            return False
         try:
             await deliver({'type': 'image', 'data': {'file': 'base64://' + base64.b64encode(image).decode('ascii')}}, True)
         except TimeoutError:
@@ -463,6 +463,7 @@ class Extensions:
             print('[Weather image]: Delivery unconfirmed; waiting for the original send.')
             return
         print('[Weather image]: Full report sent as one PNG')
+        return True
 
     async def weather_map_job(self, ws, kind, group, user, product):
         from weather_map_delivery import deliver_weather_map
@@ -622,10 +623,10 @@ class Extensions:
             return 'Important allowlist updated.'
         if text == 'view important allowlist':
             return json.dumps(self.important, ensure_ascii=False) if master else 'Only the original admin can view this.'
-        match = re.fullmatch(r'(web search|search report|search|ask assistant|gemini4argon answer|use gemini4carbon)\s*[:：]\s*(.+)', text, re.S | re.I)
+        match = re.fullmatch(r'(web search|search report|search|ask assistant|gemini4neon answer|use gemini4neon)\s*[:：]\s*(.+)', text, re.S | re.I)
         if match:
-            direct_argon = match[1].lower() == 'gemini4argon answer'
-            direct_carbon = match[1].lower().endswith('gemini4carbon')
+            direct_argon = match[1].lower() == 'gemini4neon answer'
+            direct_carbon = match[1].lower().endswith('gemini4neon')
             if (match[1] == 'search' or direct_argon or direct_carbon) and kind == 'group' and not mentioned:
                 return None
             if not whitelist:
@@ -639,7 +640,7 @@ class Extensions:
             self.search_users.add(user)
             if direct_carbon:
                 self.spawn(with_progress(
-                    self.argon_job(ws, kind, group, user, match[2], model='Carbon'), self.send, ws, kind, group, user,
+                    self.argon_job(ws, kind, group, user, match[2], model='Neon'), self.send, ws, kind, group, user,
                 ))
                 return ''
             if direct_argon:
@@ -671,7 +672,7 @@ class Extensions:
         if len(histories) > 128:
             histories.pop(next(iter(histories)))
 
-    async def argon_job(self, ws, kind, group, user, query, model='Argon'):
+    async def argon_job(self, ws, kind, group, user, query, model='Neon'):
         from mimo_explanations import explanation_prompt, explanation_reply, reply_chunks
         try:
             contextual = self.contextual_question(model, kind, group, user, query)

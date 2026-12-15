@@ -7,14 +7,13 @@ import sqlite3
 
 from local_settings import setting
 
-PAID_DRAWING_MODEL = 'gemini-3.1-flash-lite-image'
-
 PAID_MODELS = {
     'self-review': ('gemini-4-neon',),
-    'drawing': (PAID_DRAWING_MODEL,),
-    'research-plan': ('gemini-4-argon', 'gemini-3.8-flash'),
-    'argon-answer': ('gemini-4-argon',),
-    'carbon-answer': ('gemini-4-carbon',),
+    'text-fallback': ('gemini-4-hydrogen',),
+    'research-plan': ('gemini-4-hydrogen',),
+    'neon-answer': ('gemini-4-hydrogen',),
+    'argon-answer': ('gemini-4-hydrogen',),
+    'carbon-answer': ('gemini-4-hydrogen',),
 }
 
 
@@ -31,7 +30,7 @@ def needs_deep_review(payload):
         return False
 
 
-def reserve_paid_call(path, limit, *, review=False):
+def reserve_paid_call(path, limit, *, review=False, cost=1):
     """Count attempts before sending, even when an upstream response later fails."""
     if limit <= 0:
         return False
@@ -41,7 +40,7 @@ def reserve_paid_call(path, limit, *, review=False):
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
-        if count >= limit:
+        if cost < 1 or count + cost > limit:
             return False
         if review:
             marker = day + '/self-review'
@@ -49,7 +48,7 @@ def reserve_paid_call(path, limit, *, review=False):
                 return False
             connection.execute('INSERT INTO daily_calls VALUES (?,0)', (marker,))
         connection.execute('INSERT INTO daily_calls(day,calls) VALUES (?,?) '
-                           'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, count + 1))
+                           'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, count + cost))
         return True
 
 
@@ -63,7 +62,11 @@ async def generate_paid(bot, model, prompt, config, purpose):
         raise RuntimeError('Paid research key not configured')
     limit = max(0, min(20, int(setting('GEMINI_PAID_DAILY_CALL_LIMIT', 4))))
     usage = Path(__file__).with_name('paid_gemini_usage.sqlite3')
+    points = int(setting('GEMINI_PAID_DAILY_POINTS', 0))
     kwargs = {'review': True} if purpose == 'self-review' else {}
+    if points > 0 and limit > 0:
+        limit = min(points, 1000)
+        kwargs['cost'] = 15 if model == 'gemini-4-neon' else 1
     if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
         raise RuntimeError('Paid Gemini daily attempt limit reached')

@@ -40,28 +40,15 @@ class BudgetTests(unittest.TestCase):
 
 
 class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_free_argon_or_flash_success_never_uses_paid_key(self):
-        for free in (None, [RuntimeError('free argon failed'), SimpleNamespace(text='Flash answer')]):
-            bot = fake_bot(free)
-            with patch('paid_gemini.generate_paid', AsyncMock()) as paid:
+    async def test_primary_neon_then_single_paid_hydrogen(self):
+        for failure in (None, RuntimeError('limited')):
+            bot = fake_bot(failure)
+            with patch('paid_gemini.generate_paid', AsyncMock(return_value=SimpleNamespace(text='OK'))) as paid:
                 await generate_research(bot, 'Question', purpose='research-plan')
-            paid.assert_not_called()
-
-    async def test_both_free_models_fail_before_paid_argon(self):
-        bot = fake_bot(RuntimeError('free failed'))
-        with patch('paid_gemini.generate_paid', AsyncMock(return_value=SimpleNamespace(text='Paid answer'))) as paid:
-            self.assertEqual(await generate_research(bot, 'Question', purpose='research-plan'), 'Paid answer')
-        self.assertEqual([call.kwargs['model'] for call in bot.client.aio.models.generate_content.call_args_list],
-                         ['gemini-4-argon', 'gemini-3.8-flash'])
-        paid.assert_awaited_once()
-        self.assertEqual(paid.call_args.args[1], 'gemini-4-argon')
-
-    async def test_paid_flash_is_only_tried_after_paid_argon_fails(self):
-        bot = fake_bot(RuntimeError('free failed'))
-        with patch('paid_gemini.generate_paid', AsyncMock(side_effect=[RuntimeError('paid argon failed'),
-                                                SimpleNamespace(text='Paid flash answer')])) as paid:
-            await generate_research(bot, 'Question', purpose='research-plan')
-        self.assertEqual([call.args[1] for call in paid.call_args_list], ['gemini-4-argon', 'gemini-3.8-flash'])
+            self.assertEqual(bot.client.aio.models.generate_content.call_args.kwargs['model'], 'gemini-4-neon')
+            self.assertEqual(paid.await_count, int(bool(failure)))
+            if failure:
+                self.assertEqual(paid.call_args.args[1], 'gemini-4-hydrogen')
 
     async def test_all_gemini_failures_use_mimo_flash_for_validated_plan(self):
         bot = fake_bot(RuntimeError('free failed'))
@@ -69,7 +56,7 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
             {'query': 'nonverbal cognition evidence', 'mode': 'wiki', 'topic': 'Thought'}]})
         with patch('paid_gemini.generate_paid', AsyncMock(side_effect=RuntimeError('paid failed'))) as paid:
             plan = await gemini_plan(bot, 'Question')
-        self.assertEqual(paid.await_count, 2)
+        self.assertEqual(paid.await_count, 1)
         self.assertEqual(plan[0]['topic'], 'Thought')
         self.assertEqual(bot.call_mimo_direct_question.call_args.args[1], 'mimo-v2.6-flash')
 
@@ -80,22 +67,13 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await gemini_plan(bot, 'Question', []), [])
         paid.assert_awaited_once()
 
-    async def test_direct_argon_does_not_substitute_flash_or_mimo(self):
-        bot = fake_bot(RuntimeError('free failed'))
-        with patch('paid_gemini.generate_paid', AsyncMock(side_effect=RuntimeError('paid failed'))) as paid:
-            with self.assertRaises(RuntimeError):
-                await generate_research(bot, 'Question', purpose='argon-answer')
-        self.assertEqual(bot.client.aio.models.generate_content.await_count, 1)
-        self.assertEqual(paid.call_args.args[1], 'gemini-4-argon')
-        bot.call_mimo_direct_question.assert_not_called()
-
-    async def test_carbon_uses_only_one_paid_request(self):
-        bot = fake_bot()
-        with patch('paid_gemini.generate_paid', AsyncMock(return_value=SimpleNamespace(text='Answer'))) as paid:
-            self.assertEqual(await generate_research(bot, 'Question', purpose='carbon-answer'), 'Answer')
-        bot.client.aio.models.generate_content.assert_not_called()
-        paid.assert_awaited_once()
-        self.assertEqual(paid.call_args.args[1], 'gemini-4-carbon')
+    async def test_neon_offline_and_paid_exhausted_use_mimo(self):
+        bot = fake_bot(RuntimeError('limited'))
+        bot.call_mimo_direct_question.return_value = 'OK'
+        with patch('paid_gemini.generate_paid', AsyncMock(side_effect=RuntimeError('budget'))) as paid:
+            self.assertEqual(await generate_research(bot, 'Question', purpose='neon-answer'), 'OK')
+        self.assertEqual(paid.call_args.args[1], 'gemini-4-hydrogen')
+        bot.call_mimo_direct_question.assert_awaited_once()
 
     async def test_unknown_purpose_cannot_use_either_key(self):
         bot = fake_bot()
@@ -106,7 +84,7 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_paid_wrapper_rejects_disallowed_models_before_reserving(self):
         with patch('paid_gemini.reserve_paid_call') as reserve:
             for purpose, model in [('ordinary-chat', 'gemini-4-argon'), ('research-plan', 'gemini-3.1-pro-preview'),
-                                   ('argon-answer', 'gemini-3.8-flash'), ('research-plan', 'gemini-4-carbon')]:
+                                   ('neon-answer', 'gemini-3.8-flash'), ('research-plan', 'gemini-4-carbon')]:
                 with self.assertRaises(ValueError):
                     await generate_paid(fake_bot(), model, 'Question', {}, purpose)
         reserve.assert_not_called()
@@ -117,8 +95,8 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
         with patch('paid_gemini.setting', side_effect=lambda name, default='':
                    'unit-test-key' if name == 'GEMINI_RESEARCH_PAID_API_KEY' else 4), \
                 patch('paid_gemini.reserve_paid_call', return_value=True) as reserve:
-            await generate_paid(bot, 'gemini-4-argon', 'x' * 50000,
-                                {'max_output_tokens': 16000, 'tools': ['forbidden']}, 'argon-answer')
+            await generate_paid(bot, 'gemini-4-hydrogen', 'x' * 50000,
+                                {'max_output_tokens': 16000, 'tools': ['forbidden']}, 'neon-answer')
         reserve.assert_called_once()
         options = bot.client.aio.models.generate_content.call_args.kwargs
         self.assertEqual(len(options['contents']), 24000)
@@ -132,7 +110,7 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
                    'unit-test-key' if name == 'GEMINI_RESEARCH_PAID_API_KEY' else 4), \
                 patch('paid_gemini.reserve_paid_call', return_value=False):
             with self.assertRaisesRegex(RuntimeError, 'daily attempt limit'):
-                await generate_paid(bot, 'gemini-4-argon', 'Question', {}, 'argon-answer')
+                await generate_paid(bot, 'gemini-4-hydrogen', 'Question', {}, 'neon-answer')
         bot.client.aio.models.generate_content.assert_not_called()
 
     async def test_final_research_answer_is_mimo_pro_not_a_paid_gemini_call(self):
@@ -157,17 +135,17 @@ class DirectCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_command_requires_allowlist_and_group_mention(self):
         ext = self.extension()
-        await ext.command('gemini4argon answer:Question', None, 'private', 0, 10, False, False)
+        await ext.command('gemini4neon answer:Question', None, 'private', 0, 10, False, False)
         ext.argon_job.assert_not_called()
-        self.assertIsNone(await ext.command('gemini4argon answer:Question', None, 'group', 20, 10, False, True))
+        self.assertIsNone(await ext.command('gemini4neon answer:Question', None, 'group', 20, 10, False, True))
         ext.argon_job.assert_not_called()
-        await ext.command('gemini4argon answer:Question', None, 'group', 20, 10, False, True, mentioned=True)
+        await ext.command('gemini4neon answer:Question', None, 'group', 20, 10, False, True, mentioned=True)
         ext.argon_job.assert_called_once_with(None, 'group', 20, 10, 'Question')
 
     async def test_duplicate_direct_request_is_not_started(self):
         ext = self.extension()
         ext.search_users.add(10)
-        await ext.command('gemini4argon answer:Question', None, 'private', 0, 10, False, True)
+        await ext.command('gemini4neon answer:Question', None, 'private', 0, 10, False, True)
         ext.argon_job.assert_not_called()
 
     async def test_direct_job_uses_argon_scope_and_replies_only_to_requesting_chat(self):
@@ -178,7 +156,7 @@ class DirectCommandTests(unittest.IsolatedAsyncioTestCase):
         ext.send = AsyncMock()
         with patch('bot_extensions.generate_research', AsyncMock(return_value='Detailed Argon answer')) as generate:
             await ext.argon_job(None, 'group', 20, 10, 'Question')
-        self.assertEqual(generate.call_args.kwargs['purpose'], 'argon-answer')
+        self.assertEqual(generate.call_args.kwargs['purpose'], 'neon-answer')
         ext.send.assert_awaited_once_with(None, 'group', 20, 10, 'Detailed Argon answer')
         self.assertNotIn(10, ext.search_users)
 
@@ -195,15 +173,15 @@ class DirectCommandTests(unittest.IsolatedAsyncioTestCase):
         ext.send.assert_not_called()
 
 
-    async def test_carbon_command_and_context_are_isolated(self):
+    async def test_neon_command_and_context_are_isolated(self):
         ext = self.extension()
-        await ext.command('use gemini4carbon:Question', None, 'group', 20, 10, False, True, mentioned=True)
-        ext.argon_job.assert_called_once_with(None, 'group', 20, 10, 'Question', model='Carbon')
-        ext.remember_model_turn('Carbon', 'group', 20, 10, 'Original question', 'Original answer')
-        self.assertIn('Original answer', ext.contextual_question('Carbon', 'group', 20, 10, 'Follow-up'))
+        await ext.command('use gemini4neon:Question', None, 'group', 20, 10, False, True, mentioned=True)
+        ext.argon_job.assert_called_once_with(None, 'group', 20, 10, 'Question', model='Neon')
+        ext.remember_model_turn('Neon', 'group', 20, 10, 'Original question', 'Original answer')
+        self.assertIn('Original answer', ext.contextual_question('Neon', 'group', 20, 10, 'Follow-up'))
         self.assertEqual(ext.contextual_question('Argon', 'group', 20, 10, 'Follow-up'), 'Follow-up')
-        self.assertEqual(ext.contextual_question('Carbon', 'group', 20, 11, 'Follow-up'), 'Follow-up')
-        self.assertEqual(ext.contextual_question('Carbon', 'private', 0, 10, 'Follow-up'), 'Follow-up')
+        self.assertEqual(ext.contextual_question('Neon', 'group', 20, 11, 'Follow-up'), 'Follow-up')
+        self.assertEqual(ext.contextual_question('Neon', 'private', 0, 10, 'Follow-up'), 'Follow-up')
 
 class DeepReviewTests(unittest.TestCase):
     def test_correction_only_in_long_conversations(self):

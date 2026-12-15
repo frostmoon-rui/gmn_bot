@@ -22,7 +22,7 @@ BLOB=b'\x89PNG\r\n\x1a\n'+b'x'*20
 
 def worker(call, cache):
     client=SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=call)))
-    return VisionRecognizer(client,SDK,lambda:['gemini-test-flash'],result_cache=cache)
+    return VisionRecognizer(client,SDK,lambda:['gemini-4-hydrogen'],result_cache=cache)
 
 
 class VisionCacheTests(unittest.IsolatedAsyncioTestCase):

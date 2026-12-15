@@ -167,5 +167,5 @@ class DesireNoticeTests(unittest.IsolatedAsyncioTestCase):
         from model_catalogs import review_with_backup, eligible
         self.assertIsNone(eligible("openai", {"id": "gpt-6.3-astra-healthcare"}))
         attempt = AsyncMock(side_effect=["invalid", '{"engagement":"high"}'])
-        self.assertTrue(await review_with_backup(["gemini-3.8-flash","gemini-3.5-flash-lite"], attempt))
+        self.assertTrue(await review_with_backup(["gemini-4-hydrogen","gemini-4-neon"], attempt))
         self.assertEqual(attempt.await_count, 2)

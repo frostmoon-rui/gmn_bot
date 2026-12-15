@@ -45,17 +45,13 @@ def failure_code(error):
     return str(code) if isinstance(code, int) else type(error).__name__
 
 
-async def generate_research(bot, prompt, max_tokens=8192, *, purpose='argon-answer', validator=None, json_mode=False):
-    if purpose not in PAID_MODELS:
+async def generate_research(bot, prompt, max_tokens=8192, *, purpose='neon-answer', validator=None, json_mode=False):
+    if purpose not in ('research-plan', 'neon-answer', 'argon-answer', 'carbon-answer'):
         raise ValueError('Unsupported Gemini fallback purpose')
     paid_models = PAID_MODELS[purpose]
-    free_models = paid_models
-    if purpose == 'research-plan':
-        from model_catalogs import GEMINI_PLANNER_FALLBACKS
-        catalog = set(getattr(bot, 'AVAILABLE_RESEARCH_MODELS', ()))
-        free_models += tuple(name for name in GEMINI_PLANNER_FALLBACKS if name in catalog)
+    free_models = ('gemini-4-neon',)
     timeout = PLANNING_FREE_TIMEOUT if purpose == 'research-plan' else MODEL_TIMEOUT
-    tiers = ('paid',) if purpose == 'carbon-answer' else ('free', 'paid')
+    tiers = ('free', 'paid')
     config = {'temperature': 0.1 if json_mode else 0.3, 'max_output_tokens': max_tokens, 'tools': [],
               'http_options': {'timeout': timeout * 1000, 'retry_options': {'attempts': 1}}}
     if json_mode:
@@ -74,7 +70,7 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='argon-answ
             print('[Scoped Gemini]: Trying', tier, purpose, model)
             try:
                 if tier == 'free':
-                    response = await asyncio.wait_for(bot.client.aio.models.generate_content(
+                    response = await asyncio.wait_for(getattr(bot.client, 'raw', bot.client).aio.models.generate_content(
                         model=model, contents=prompt, config=bot.gemini_content_config(**config)), timeout=timeout)
                 else:
                     from paid_gemini import generate_paid
@@ -93,4 +89,7 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='argon-answ
                     cooldowns[(tier, model)] = time.monotonic() + delay
                 failures.append(tier + '/' + model + ':' + code)
                 print('[Scoped Gemini unavailable]:', tier, model, code)
+    if purpose != 'research-plan':
+        text = await bot.call_mimo_direct_question(prompt, 'mimo-v2.6-flash')
+        return validator(text) if validator else text
     raise RuntimeError('Gemini research candidates unavailable: ' + ', '.join(failures))
