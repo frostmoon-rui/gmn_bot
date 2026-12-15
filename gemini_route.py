@@ -2,7 +2,8 @@
 import asyncio
 import json
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from model_catalogs import FLASH_RESERVE, flash_candidates
 from types import SimpleNamespace
 
 HYDROGEN = 'gemini-4-hydrogen'
@@ -55,10 +56,60 @@ class RoutedReply:
 class GeminiRoute:
     def __init__(self, client, bot):
         self.raw, self.bot = client, bot
+        self.cooldown = {}
+        self.failures = Counter()
+        self.stats = Counter()
+        self.preferred_flash = {}
         self.aio = SimpleNamespace(models=self, aclose=getattr(client.aio, 'aclose', None))
 
     def __getattr__(self, name):
         return getattr(self.raw, name)
+
+    def _record(self, key, started, error=None):
+        name, kind = key
+        status = 'ok' if error is None else type(error).__name__
+        self.stats[name, kind, status] += 1
+        elapsed = round((time.monotonic() - started) * 1000)
+        code = getattr(error, 'code', None) or getattr(error, 'status_code', None)
+        print('[Model route]', name, kind, status, code, elapsed, 'ms')
+        if error is None:
+            self.failures.pop(key, None)
+            self.cooldown.pop(key, None)
+            return
+        if str(code) == '429':
+            delay = 30
+        elif name in FLASH_RESERVE and str(code) in ('403', '404'):
+            delay = 600
+        elif str(code) in ('500', '502', '503', '504') or isinstance(error, TimeoutError):
+            self.failures[key] += 1
+            # Give Hydrogen another chance on the next turn after an isolated outage.
+            if name == HYDROGEN and self.failures[key] == 1:
+                return
+            delay = min(30, 5 * self.failures[key])
+        else:
+            return
+        self.cooldown[key] = time.monotonic() + delay
+
+    async def _free(self, name, contents, opts, seconds, check, kind):
+        # Avoid SDK retries inside the outer application deadline.
+        config = {k: v for k, v in opts.items() if v is not None}
+        http = config.get('http_options') or {}
+        http = dict(http) if isinstance(http, dict) else vars(http).copy()
+        http['retry_options'] = {'attempts': 1}
+        config['http_options'] = http
+        if (name == HYDROGEN and kind == 'chat' and not config.get('thinking_config')
+                and (config.get('max_output_tokens') or 0) <= 2048):
+            config['thinking_config'] = {'thinking_level': 'LOW'}
+        started = time.monotonic()
+        key = name, kind
+        try:
+            reply = check(await asyncio.wait_for(self.raw.aio.models.generate_content(
+                model=name, contents=contents, config=config), seconds))
+        except Exception as error:
+            self._record(key, started, error)
+            raise
+        self._record(key, started)
+        return reply
 
     async def generate_content(self, *, model, contents, config=None):
         from paid_gemini import generate_paid
@@ -81,29 +132,61 @@ class GeminiRoute:
                 json.loads(reply.text)
             return reply
 
-        try:
-            return check(await asyncio.wait_for(self.raw.aio.models.generate_content(
-                model=model, contents=contents, config=config), 3 if structured else 7))
-        except Exception as error:
-            print('[Gemini primary]', model, type(error).__name__, getattr(error, 'code', None))
-            prompt = text_prompt(contents)
-            if not prompt or opts.get('response_modalities'):
-                raise
-        if len(prompt) > 24000:
+        prompt = text_prompt(contents)
+        kind = 'media' if prompt is None else ('json' if structured else 'chat')
+        if opts.get('response_modalities'):
+            return await self._free(model, contents, opts, 7, check, 'generation')
+        last_error = None
+        if self.cooldown.get((model, kind), 0) <= time.monotonic():
+            try:
+                return await self._free(model, contents, opts, 3 if structured else 5, check, kind)
+            except Exception as error:
+                last_error = error
+
+        if prompt and len(prompt) > 24000:
             latest = text_prompt(contents[-1:]) if isinstance(contents, (tuple, list)) else prompt
-            if not latest or len(latest) > 24000:
-                raise ValueError('Latest request too long for fallback')
-            prompt = latest
+            prompt = latest if latest and len(latest) <= 24000 else None
         options = {k: opts[k] for k in ('system_instruction','temperature','max_output_tokens',
                     'response_mime_type') if opts.get(k) is not None}
-        try:
-            return RoutedReply(check(await asyncio.wait_for(generate_paid(
-                self.bot, HYDROGEN, prompt, options, 'text-fallback'), 12)), 'paid-hydrogen')
-        except Exception as error:
-            print('[Hydrogen backup]', type(error).__name__)
+        paid_key = 'paid-hydrogen', kind
+        if prompt and self.cooldown.get(paid_key, 0) <= time.monotonic():
+            started = time.monotonic()
+            try:
+                reply = check(await asyncio.wait_for(generate_paid(
+                    self.bot, HYDROGEN, prompt, options, 'text-fallback'), 10))
+            except Exception as error:
+                self._record(paid_key, started, error)
+            else:
+                self._record(paid_key, started)
+                return RoutedReply(reply, 'paid-hydrogen')
+
+        pool = flash_candidates(getattr(self.bot, 'FREE_FLASH_MODELS', ()))
+        candidates = sorted(pool, key=lambda n: n != self.preferred_flash.get(kind))
+        ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]
+        for name in ready[:1 if structured else 2]:
+            try:
+                reply = await self._free(name, contents, opts, 2.5 if structured else 3, check, kind)
+            except Exception as error:
+                last_error = error
+                continue
+            self.preferred_flash[kind] = name
+            return RoutedReply(reply, name)
+
+        if not prompt:
+            if last_error is not None:
+                raise last_error
+            raise ValueError('No suitable multimodal or long-context model available')
         system = options.get('system_instruction') or ''
         if not isinstance(system, str):
             raise ValueError('Unsupported system instruction')
         request = system + ('\nReturn JSON only.' if structured else '') + '\n' + prompt
-        answer = await self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash')
-        return check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
+        started = time.monotonic()
+        try:
+            answer = await asyncio.wait_for(
+                self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), 2 if structured else 6)
+            result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
+        except Exception as error:
+            self._record(('mimo', kind), started, error)
+            raise
+        self._record(('mimo', kind), started)
+        return result

@@ -4,6 +4,7 @@ import re
 import time
 
 from paid_gemini import PAID_MODELS
+from model_catalogs import flash_candidates
 
 RESEARCH_MODE = 'gemini-research'
 DIRECT_ARGON_MODE = 'gemini-argon-direct'
@@ -51,7 +52,8 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='neon-answe
     paid_models = PAID_MODELS[purpose]
     free_models = ('gemini-4-neon',)
     timeout = PLANNING_FREE_TIMEOUT if purpose == 'research-plan' else MODEL_TIMEOUT
-    tiers = ('free', 'paid')
+    reserve = flash_candidates(getattr(bot, 'FREE_FLASH_MODELS', ()))
+    tiers = (('free', free_models), ('paid', paid_models), ('flash', reserve))
     config = {'temperature': 0.1 if json_mode else 0.3, 'max_output_tokens': max_tokens, 'tools': [],
               'http_options': {'timeout': timeout * 1000, 'retry_options': {'attempts': 1}}}
     if json_mode:
@@ -60,18 +62,21 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='neon-answe
     if not hasattr(bot, '_scoped_gemini_cooldowns'):
         bot._scoped_gemini_cooldowns = {}
     cooldowns = bot._scoped_gemini_cooldowns
-    for tier in tiers:
+    for tier, models in tiers:
         if tier == 'paid' and not getattr(bot, 'RESEARCH_PAID_ENABLED', False):
-            break
-        for model in (free_models if tier == 'free' else paid_models):
+            continue
+        if tier == 'flash':
+            models = [m for m in models if cooldowns.get((tier, m), 0) <= time.monotonic()][:2]
+        for model in models:
             if cooldowns.get((tier, model), 0) > time.monotonic():
                 failures.append(tier + '/' + model + ':quota-cooldown')
                 continue
             print('[Scoped Gemini]: Trying', tier, purpose, model)
             try:
-                if tier == 'free':
+                if tier != 'paid':
+                    deadline = 5 if tier == 'flash' else timeout
                     response = await asyncio.wait_for(getattr(bot.client, 'raw', bot.client).aio.models.generate_content(
-                        model=model, contents=prompt, config=bot.gemini_content_config(**config)), timeout=timeout)
+                        model=model, contents=prompt, config=bot.gemini_content_config(**config)), timeout=deadline)
                 else:
                     from paid_gemini import generate_paid
                     response = await generate_paid(bot, model, prompt, config, purpose)
@@ -83,6 +88,8 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='neon-answe
                 return result
             except Exception as error:
                 code = failure_code(error)
+                if code in ('503', 'timeout'):
+                    cooldowns[(tier, model)] = time.monotonic() + 10
                 if code == '429':
                     retry = (getattr(error, 'headers', None) or {}).get('Retry-After', '')
                     delay = min(3600, max(1, int(retry))) if str(retry).isdigit() else 60

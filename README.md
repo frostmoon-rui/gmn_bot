@@ -52,6 +52,13 @@ python -m venv .venv
 Copy-Item local_settings.example.json local_settings.json
 ~~~
 
+For everyday chat, Gemini 4 Hydrogen gets the first attempt. On transient failure the
+router tries budgeted Hydrogen, then up to two Flash models from the primary account
+catalog, then MiMo for text. Structured requests try one Flash model. Images stay on
+multimodal routes. Flash never uses the paid fallback key. Check billing on the primary
+project separately. Catalog visibility alone does not guarantee free quota or service.
+Route logs include the model, task type, outcome and elapsed milliseconds.
+
 Edit `local_settings.json` with your Gemini key, `MASTER_QQ`, and credentials for services you want to enable. Other services may remain blank. Preserve existing local configuration. Environment variables override local settings with the same name; endpoint settings such as `OPENAI_BASE_URL` use environment variables. The program does not automatically load `.env` files.
 
 The NapCat WebSocket address is `WS_URL` in `gemini_bot.py`, defaulting to `ws://127.0.0.1:3001`. Run it on a trusted host; never expose an unauthenticated WebSocket to the internet. Once configured, start the bot:

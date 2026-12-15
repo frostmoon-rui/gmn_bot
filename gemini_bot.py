@@ -467,13 +467,14 @@ def clean_and_process_tags(raw_text: str, user_id: int, nickname: str, user_text
 
 # ==================== 6. Select conversation models ====================
 def init_chat_models():
-    from model_catalogs import (discover, GEMINI_CHAT_DEFAULTS, GEMINI_ORGANIZER_DEFAULTS,
-                                GEMINI_PLANNER_FALLBACKS, GEMINI_RETIRED)
+    from model_catalogs import discover, flash_candidates, GEMINI_CHAT_DEFAULTS, GEMINI_ORGANIZER_DEFAULTS
     global AVAILABLE_CHAT_MODELS, AVAILABLE_ORGANIZER_MODELS, AVAILABLE_RESEARCH_MODELS
     fallback = (*AVAILABLE_CHAT_MODELS, *AVAILABLE_ORGANIZER_MODELS,
                 *GEMINI_CHAT_DEFAULTS, *GEMINI_ORGANIZER_DEFAULTS)
     names = discover('gemini', GEMINI_API_KEY, 'https://generativelanguage.googleapis.com/v1beta', fallback, TARGET_PROXY)
-    names = [n for n in names if n in (*GEMINI_CHAT_DEFAULTS, *GEMINI_ORGANIZER_DEFAULTS)]
+    global FREE_FLASH_MODELS
+    FREE_FLASH_MODELS = flash_candidates(names)
+    print('[Primary account Flash reserve]', FREE_FLASH_MODELS)
     AVAILABLE_CHAT_MODELS = list(GEMINI_CHAT_DEFAULTS)
     AVAILABLE_ORGANIZER_MODELS = list(GEMINI_ORGANIZER_DEFAULTS)
     AVAILABLE_RESEARCH_MODELS = list(GEMINI_ORGANIZER_DEFAULTS)

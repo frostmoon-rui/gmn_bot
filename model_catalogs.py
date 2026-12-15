@@ -19,6 +19,15 @@ OPENAI_RETIRED = re.compile(r'^(?:gpt-3\.5(?:-|$)|gpt-4(?:-|$)|gpt-4\.1-nano(?:-
 GEMINI_RETIRED = frozenset({
     'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3.0-pro-preview', 'gemini-3.7-flash',
 })
+# Only direct calls on the primary account may use these catalog entries.
+FLASH_RESERVE = ('gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash',
+                 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite')
+
+
+def flash_candidates(names):
+    return tuple(dict.fromkeys(n for n in names if n in FLASH_RESERVE and n not in GEMINI_RETIRED))
+
+
 GEMINI_CHAT_DEFAULTS = ('gemini-4-hydrogen',)
 GEMINI_ORGANIZER_DEFAULTS = ('gemini-4-neon',)
 GEMINI_PLANNER_FALLBACKS = ()
