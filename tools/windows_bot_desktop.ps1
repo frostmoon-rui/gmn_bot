@@ -2,6 +2,14 @@
 [CmdletBinding()]
 param([ValidateSet('Validate','Activate','Run')][string]$Mode='Validate', [string]$ConfigPath='', [switch]$Background)
 $ErrorActionPreference='Stop'
+function Write-SupervisorLog([string]$Path,[string]$Line){
+    # A locked or unavailable log must never prevent a worker restart.
+    try{
+        [IO.File]::AppendAllText($Path,$Line+[Environment]::NewLine)
+    }catch{
+        Write-Warning 'Supervisor log unavailable. Continuing recovery.' -WarningAction Continue
+    }
+}
 if(-not $ConfigPath){$ConfigPath=Join-Path (Split-Path $PSScriptRoot -Parent) 'windows_startup.local.json'}
 $config=Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $root=[IO.Path]::GetFullPath($config.ProjectDirectory)
@@ -61,7 +69,7 @@ try{
             $listeners=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
             if(-not ($listeners | Where-Object {$_.Port -eq [int]$config.NapCatPort})){
                 if(-not $waiting){
-                    Add-Content -LiteralPath $supervisorLog -Value ((Get-Date).ToString('o')+' Waiting for the OneBot port. Check NapCat login if this persists.')
+                    Write-SupervisorLog -Path $supervisorLog -Line ((Get-Date).ToString('o')+' Waiting for the OneBot port. Check NapCat login if this persists.')
                     $waiting=$true
                 }
                 Start-Sleep -Seconds 10
@@ -83,7 +91,7 @@ try{
                 $reason='Python launch failed: '+$_.Exception.GetType().Name
             }
             if($started.Elapsed.TotalMinutes -ge 5){$delay=15}
-            Add-Content -LiteralPath $supervisorLog -Value ((Get-Date).ToString('o')+" $reason. Retrying in $delay seconds.")
+            Write-SupervisorLog -Path $supervisorLog -Line ((Get-Date).ToString('o')+" $reason. Retrying in $delay seconds.")
             Start-Sleep -Seconds $delay
             $delay=[Math]::Min(300,$delay*2)
         }

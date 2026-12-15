@@ -37,6 +37,16 @@ $definition=$ast.Find({{param($node) $node -is [Management.Automation.Language.F
 $logRoot={quote(self.root)};$config=[pscustomobject]@{{}}
 '''
 
+    def test_supervisor_survives_locked_log(self):
+        self.script = self.script.with_name('windows_bot_desktop.ps1')
+        self.run_ps(self.function_scope('Write-SupervisorLog') + '''
+$path=Join-Path $logRoot 'worker.log'
+$handle=[IO.File]::Open($path,'Create','Write','None')
+try { Write-SupervisorLog $path 'locked' } finally { $handle.Dispose() }
+Write-SupervisorLog $path 'recovered'
+''')
+        self.assertEqual((self.root / 'worker.log').read_text().strip(), 'recovered')
+
     def test_validate_has_no_task_or_runtime_side_effects(self):
         result = subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
             '-File',str(self.script),'-Mode','Validate','-ConfigPath',str(self.config)],capture_output=True,timeout=15)
