@@ -280,6 +280,8 @@ class Features:
         self.repeat_states = {}
         self.own_group_lines = {}
         self.repeat_arrivals = {}
+        self.room_generation = {}
+        self.passive_pending = set()
 
     async def register_group(self, group):
         groups = self.prefs['groups']
@@ -348,8 +350,31 @@ class Features:
         return bool(current and (current['own'] or len(current['users'])>=2)
                     and time.monotonic()-current['updated']<=90)
 
+    def can_interject(self, event, learner):
+        group = event["group_id"]
+        key = str(group)
+        generation = event.get("_room_generation")
+        return (key not in self.passive_pending
+                and (generation is None or generation == self.room_generation.get(key))
+                and not self.arriving_repeat_active(group)
+                and self.allow_passive(group, "random", consume=False)
+                and (learner is None or (learner.social.chime_allowed(event)
+                                         and learner.attention.group_allowed(event))))
+
+    async def send_passive(self, event, learner, send):
+        """Serialize final delivery only. The caller records confirmed receipts."""
+        if not self.can_interject(event, learner):
+            return None
+        key = str(event["group_id"])
+        self.passive_pending.add(key)
+        try:
+            return await send()
+        finally:
+            self.passive_pending.discard(key)
+
     def note_group_arrival(self, group, user, raw, text, directed):
         key, now = str(group), time.monotonic()
+        self.room_generation[key] = self.room_generation.get(key, 0) + 1
         if directed or not text or len(text)>200 or re.search(r'https?://|\[CQ:|[\r\n]', raw):
             self.repeat_arrivals.pop(key,None)
             return

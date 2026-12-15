@@ -2601,11 +2601,9 @@ async def handle_message_event(ws, data):
         if group_id not in group_trigger_targets:
             group_trigger_targets[group_id] = features.chime_threshold(group_id, main_group)
 
-        may_chime = learner is None or (
-            learner.social.chime_allowed(data) and learner.attention.group_allowed(data))
-        if (may_chime and not will_trigger and not meow_only and not is_talking_to_other
+        if (not will_trigger and not meow_only and not current_turn['aside']
                 and group_msg_counters[group_id] >= group_trigger_targets[group_id]
-                and features.allow_passive(group_id, 'random', consume=False)):
+                and features.can_interject(data, learner)):
             is_random_chime = True
             group_msg_counters[group_id] = 0
             group_trigger_targets[group_id] = features.chime_threshold(group_id, main_group)
@@ -2714,7 +2712,7 @@ async def handle_message_event(ws, data):
     if is_random_chime and "GMN_NO_INTERJECTION" in reply_raw:
         return
 
-    if is_random_chime and features.arriving_repeat_active(group_id):
+    if is_random_chime and not features.can_interject(data, learner):
         return
 
     from bot_actions import parse_action, dispatch
@@ -2797,8 +2795,14 @@ async def handle_message_event(ws, data):
     elif msg_type == "group":
         print(f"\n[Group {group_id}] {formatted_current} (random={is_random_chime}, target bubbles={target_splits})")
         at_header = f"[CQ:at,qq={user_id}] " if (is_talking_to_me or has_explicit_notebook) else ""
-        receipts = voice_receipts if voice_receipts is not None else await send_multiline_messages(ws, "send_group_msg",
-                                                 {"group_id": group_id, "message": at_header}, reply_clean, **timing)
+        async def send_group_reply():
+            return await send_multiline_messages(ws, "send_group_msg",
+                {"group_id": group_id, "message": at_header}, reply_clean, **timing)
+
+        if is_random_chime:
+            receipts = await features.send_passive(data, learner, send_group_reply)
+        else:
+            receipts = voice_receipts if voice_receipts is not None else await send_group_reply()
         if is_random_chime and receipts:
             features.mark_passive(group_id, 'random')
             if learner is not None:
@@ -2977,12 +2981,17 @@ async def main():
             return True
         group = candidate.target
         event = {'self_id': ws.self_id, 'group_id': group, 'message_type': 'group', 'user_id': 0}
-        return (ws.group_enabled and features.allow_passive(group, 'random', consume=False)
-                and not features.arriving_repeat_active(group)
-                and active_learning.social.chime_allowed(event)
-                and active_learning.attention.group_allowed(event))
+        return ws.group_enabled and features.can_interject(event, active_learning)
 
     async def deliver_outreach(ws, candidate, text):
+        if candidate.kind == "private":
+            return await deliver_candidate(ws, candidate, text)
+        event = {"self_id": ws.self_id, "group_id": candidate.target,
+                 "message_type": "group", "user_id": 0}
+        return await features.send_passive(event, active_learning,
+            lambda: deliver_candidate(ws, candidate, text))
+
+    async def deliver_candidate(ws, candidate, text):
         if isinstance(text, Path):
             from tts_voice import send_record
             receipt = await send_record(ws, candidate.kind, candidate.target, text)
@@ -3090,6 +3099,7 @@ async def main():
                             and data.get('user_id') != data.get('self_id') and data.get('user_id') not in BLACKLIST_QQ):
                         raw, line, directed = event_text(data)
                         features.note_group_arrival(data['group_id'],data['user_id'],raw,line,directed)
+                        data["_room_generation"] = features.room_generation[str(data["group_id"])]
                     if data.get('post_type') == 'message' and quick_reply(ws, data):
                         continue
                     accepted = dispatcher.submit(session, lambda data=data, ws=ws: handle_message_event(ws, data))
