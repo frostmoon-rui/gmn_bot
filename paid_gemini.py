@@ -7,7 +7,12 @@ import sqlite3
 
 from local_settings import setting
 
+PAID_DRAWING_MODEL = 'gemini-3-pro-image'
+POINT_COST = {'gemini-4-neon': 15, 'gemini-4-hydrogen': 1, PAID_DRAWING_MODEL: 5}
+
 PAID_MODELS = {
+    'drawing': (PAID_DRAWING_MODEL,),
+    'drawing-prompt': ('gemini-4-hydrogen',),
     'self-review': ('gemini-4-neon',),
     'text-fallback': ('gemini-4-hydrogen',),
     'research-plan': ('gemini-4-hydrogen',),
@@ -30,7 +35,7 @@ def needs_deep_review(payload):
         return False
 
 
-def reserve_paid_call(path, limit, *, review=False, cost=1):
+def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0):
     """Count attempts before sending, even when an upstream response later fails."""
     if limit <= 0:
         return False
@@ -40,7 +45,7 @@ def reserve_paid_call(path, limit, *, review=False, cost=1):
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
-        if cost < 1 or count + cost > limit:
+        if cost < 1 or count + cost + leave > limit:
             return False
         if review:
             marker = day + '/self-review'
@@ -66,7 +71,9 @@ async def generate_paid(bot, model, prompt, config, purpose):
     kwargs = {'review': True} if purpose == 'self-review' else {}
     if points > 0 and limit > 0:
         limit = min(points, 1000)
-        kwargs['cost'] = 15 if model == 'gemini-4-neon' else 1
+        kwargs['cost'] = POINT_COST[model]
+    if purpose == 'drawing-prompt':
+        kwargs['leave'] = POINT_COST[PAID_DRAWING_MODEL] if points > 0 else 1
     if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
         raise RuntimeError('Paid Gemini daily attempt limit reached')
@@ -75,7 +82,7 @@ async def generate_paid(bot, model, prompt, config, purpose):
         from google import genai
         client = genai.Client(api_key=key)
         bot._paid_research_client = client
-    timeout = {'self-review': 4, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
+    timeout = {'self-review': 4, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
     options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
                    http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
     print('[Paid Gemini]: Reserved one daily attempt;', purpose, model)

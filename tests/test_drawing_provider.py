@@ -57,6 +57,68 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
     @patch("drawing_provider.fetch_pollinations_image", side_effect=RuntimeError("HTTP 503"))
     async def test_failure_never_spends_on_legacy_image_model(self, primary):
         with patch('paid_gemini.generate_paid', new_callable=AsyncMock) as paid:
-            with self.assertRaisesRegex(RuntimeError, 'Drawing provider unavailable'):
+            with self.assertRaisesRegex(RuntimeError, 'HTTP 503'):
                 await generate_drawing(object(), 'cat', 768, 1152)
             paid.assert_not_awaited()
+
+    async def test_banana_first_five_points_and_no_retry(self):
+        from paid_gemini import reserve_paid_call
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        image = bytes.fromhex('ffd8ff') + b'image'
+        part = SimpleNamespace(inline_data=SimpleNamespace(mime_type='image/jpeg', data=image))
+        send = AsyncMock(return_value=SimpleNamespace(candidates=[
+            SimpleNamespace(content=SimpleNamespace(parts=[part]))]))
+        bot = SimpleNamespace(RESEARCH_PAID_ENABLED=True, gemini_content_config=lambda **kw: kw,
+            _paid_research_client=SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=send))))
+        settings = dict(GEMINI_RESEARCH_PAID_API_KEY='mock', GEMINI_PAID_DAILY_POINTS=100)
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / 'budget.db'
+            self.assertTrue(reserve_paid_call(db, 100, cost=95))
+            def reserve(path, limit, **kwargs):
+                return reserve_paid_call(db, limit, **kwargs)
+            with patch('local_settings.setting', settings.get), patch('paid_gemini.setting', settings.get), \
+                    patch('paid_gemini.reserve_paid_call', reserve), patch('drawing_provider.fetch_pollinations_image') as other:
+                self.assertEqual(await generate_drawing(bot, 'cat', 9, 16, aspect_ratio='9:16'), image)
+                self.assertFalse(reserve_paid_call(db, 100))
+                with self.assertRaisesRegex(RuntimeError, 'budget'):
+                    await generate_drawing(bot, 'cat', 1, 1)
+                other.assert_not_called()
+        send.assert_awaited_once()
+        self.assertEqual(send.call_args.kwargs['model'], 'gemini-3-pro-image')
+        self.assertEqual(send.call_args.kwargs['config']['image_config']['aspect_ratio'], '9:16')
+
+    async def test_hydrogen_preserves_lettering_or_uses_original(self):
+        from drawing_provider import compose_prompt
+        generate = AsyncMock(side_effect=[SimpleNamespace(text='Two lights, "ABC" centered'),
+            SimpleNamespace(text='A light'), TimeoutError()])
+        original = 'Two lights, "ABC"'
+        with patch('paid_gemini.generate_paid', generate):
+            for expected in [original + ' centered', original, original]:
+                self.assertEqual(await compose_prompt(object(), original, ratio='9:16'), expected)
+        for call in generate.call_args_list:
+            self.assertEqual(call.args[1], 'gemini-4-hydrogen')
+            self.assertEqual(call.args[4], 'drawing-prompt')
+            self.assertIn('9:16', call.args[2])
+            self.assertIn('Nano Banana Pro', call.args[3]['system_instruction'])
+
+    async def test_prompt_cost_leaves_room_for_image(self):
+        from drawing_provider import compose_prompt
+        from paid_gemini import reserve_paid_call
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        send = AsyncMock(return_value=SimpleNamespace(text='Detailed'))
+        bot = SimpleNamespace(RESEARCH_PAID_ENABLED=True, gemini_content_config=lambda **kw: kw,
+            _paid_research_client=SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=send))))
+        settings = dict(GEMINI_RESEARCH_PAID_API_KEY='mock', GEMINI_PAID_DAILY_POINTS=100)
+        with TemporaryDirectory() as folder:
+            db = Path(folder) / 'budget.db'
+            self.assertTrue(reserve_paid_call(db, 100, cost=94))
+            def reserve(path, limit, **kwargs):
+                return reserve_paid_call(db, limit, **kwargs)
+            with patch('paid_gemini.setting', settings.get), patch('paid_gemini.reserve_paid_call', reserve):
+                self.assertEqual(await compose_prompt(bot, 'cat'), 'Detailed')
+                self.assertEqual(await compose_prompt(bot, 'cat'), 'cat')
+            send.assert_awaited_once()
+            self.assertTrue(reserve_paid_call(db, 100, cost=5))
+            self.assertFalse(reserve_paid_call(db, 100))

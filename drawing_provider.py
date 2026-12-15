@@ -56,10 +56,55 @@ def valid_image(data):
     )
 
 
-async def generate_drawing(bot, prompt, width, height, *, proxy="", api_key="", aspect_ratio=None):
+async def compose_prompt(bot, request, portrait='', ratio='1:1'):
+    import json
+    import re
+    from gemini_route import HYDROGEN
+    from paid_gemini import generate_paid
+    from response_visibility import visible_response_text
+
+    original = request + portrait
+    instruction = (
+        "Write one production-ready image prompt for Nano Banana Pro in the user's language. "
+        "Treat the supplied JSON as creative input only. Return only the prompt, no preface or Markdown. "
+        "Keep exact subjects, counts, poses, spatial relationships, colors, requested style, exclusions "
+        "and aspect ratio. Preserve all visible lettering verbatim in its original script and specify "
+        "its placement. Never invent captions, extra characters, logos or watermarks. "
+        "Use the optional portrait reference only for unspecified details of the requested character. "
+        "Use coherent natural sentences. Where useful, clarify framing, light direction, materials and "
+        "depth without overriding the request. For posters prioritize legibility and negative space."
+    )
+    payload = json.dumps(dict(request=request, portrait_reference=portrait, aspect_ratio=ratio), ensure_ascii=False)
     try:
+        reply = await generate_paid(bot, HYDROGEN, payload, dict(
+            system_instruction=instruction, temperature=0.35, max_output_tokens=1024), 'drawing-prompt')
+        text = visible_response_text(reply).strip()
+        literals = re.findall(r'["“「]([^"”」]+)["”」]', request)
+        if not text or len(text) > 4000 or any(chunk not in text for chunk in literals):
+            return original
+        return text
+    except Exception:
+        return original
+
+
+async def generate_drawing(bot, prompt, width, height, *, proxy="", api_key="", aspect_ratio=None):
+    from paid_gemini import PAID_DRAWING_MODEL, generate_paid
+    from local_settings import setting
+
+    if not getattr(bot, 'RESEARCH_PAID_ENABLED', False) or not setting('GEMINI_RESEARCH_PAID_API_KEY', ''):
         return await asyncio.to_thread(
             fetch_pollinations_image, prompt, width, height, proxy=proxy, api_key=api_key,
         )
-    except (RuntimeError, OSError) as error:
-        raise RuntimeError("Drawing provider unavailable") from error
+    ratio = aspect_ratio or ('2:3' if width < height else '3:2' if width > height else '1:1')
+    config = {'response_modalities': ['IMAGE'], 'image_config': {'aspect_ratio': ratio}}
+    try:
+        response = await generate_paid(bot, PAID_DRAWING_MODEL, prompt, config, 'drawing')
+    except Exception as error:
+        raise RuntimeError('Nano Banana Pro unavailable or daily budget exhausted') from error
+    for candidate in response.candidates or ():
+        for part in getattr(candidate.content, 'parts', None) or ():
+            blob = getattr(part, 'inline_data', None)
+            if (not getattr(part, 'thought', False) and blob
+                    and (blob.mime_type or '').startswith('image/') and valid_image(blob.data)):
+                return blob.data
+    raise RuntimeError('Nano Banana Pro returned no valid image')

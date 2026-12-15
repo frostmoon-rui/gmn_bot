@@ -1122,37 +1122,17 @@ async def generate_ai_image(raw_prompt: str, sender_id: int, sender_name: str) -
             visual_tag = f", character appearance and features: {matched_portrait['visual']}"
             print(f"[Portrait reference injected] Target: [{target_name}] -> {visual_tag}")
 
-        combined_desc = f"{raw_prompt}{visual_tag}"
-
-        refine_prompt = f"""
-You are an image prompt editor who respects user intent. Convert this image request into an accurate English FLUX prompt:
-Requested content: {combined_desc}
-Preserve the subject, count, action, location, composition, text, colors and requested style faithfully.
-If no style is specified, choose natural wording for the subject. Do not force anime, cat ears, white hair, hoodies or a fixed character.
-Portraits provide defaults only; explicit appearance and clothing descriptions take precedence. Never turn animals, landscapes or objects into people.
-Output only the English prompt. Preserve requested text to appear in the image exactly as supplied, including other languages. Do not add unrequested characters.
-"""
-        try:
-            refine_resp = await asyncio.wait_for(client.aio.models.generate_content(
-                model=next(iter(light_gemini_models(AVAILABLE_CHAT_MODELS)), GEMINI_LIGHT_DEFAULT),
-                contents=refine_prompt,
-                config=gemini_content_config()
-            ), timeout=20)
-            final_en_prompt = (refine_resp.text or '').strip().replace("\n", ", ")
-            if not final_en_prompt:
-                final_en_prompt = combined_desc
-        except Exception:
-            final_en_prompt = combined_desc
-
-        print(f"[Image generation] Final prompt: {final_en_prompt}")
-
         width, height = (768, 1152) if re.search(r'portrait format|vertical|9[:：]16', raw_prompt, re.I) else (
             (1152, 768) if re.search(r'landscape format|horizontal|16[:：]9', raw_prompt, re.I) else (1024, 1024))
 
         try:
             requested_ratio = re.search(r"(?<!\d)(9[:：]16|16[:：]9)(?!\d)", raw_prompt)
+            from drawing_provider import compose_prompt
+            ratio = requested_ratio[0].replace(chr(0xff1a), ":") if requested_ratio else (
+                '2:3' if width < height else '3:2' if width > height else '1:1')
+            prompt = await compose_prompt(sys.modules[__name__], raw_prompt, visual_tag, ratio)
             image = await generate_drawing(
-                sys.modules[__name__], final_en_prompt, width, height,
+                sys.modules[__name__], prompt, width, height,
                 proxy=TARGET_PROXY, api_key=setting('POLLINATIONS_API_KEY', ''),
                 aspect_ratio=requested_ratio[0].replace("：", ":") if requested_ratio else None,
             )
