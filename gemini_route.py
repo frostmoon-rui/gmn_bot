@@ -1,10 +1,30 @@
 """Live Gemini policy. No paid retries for metadata probes or non-text requests."""
 import asyncio
 import json
+import time
+from collections import OrderedDict
 from types import SimpleNamespace
 
 HYDROGEN = 'gemini-4-hydrogen'
 NEON = 'gemini-4-neon'
+
+
+_failures = OrderedDict()
+
+
+def announce_failure(key, failed, now=None):
+    """Suppress repeated outage notices until recovery or three minutes."""
+    if not failed:
+        _failures.pop(key, None)
+        return False
+    now = time.monotonic() if now is None else now
+    if now < _failures.get(key, 0):
+        return False
+    _failures[key] = now + 180
+    _failures.move_to_end(key)
+    if len(_failures) > 512:
+        _failures.popitem(last=False)
+    return True
 
 
 def text_prompt(contents):
@@ -54,15 +74,21 @@ class GeminiRoute:
         try:
             return check(await asyncio.wait_for(self.raw.aio.models.generate_content(
                 model=model, contents=contents, config=config), 3 if structured else 7))
-        except Exception:
+        except Exception as error:
+            print('[Gemini primary]', model, type(error).__name__, getattr(error, 'code', None))
             prompt = text_prompt(contents)
-            if not prompt or len(prompt) > 24000 or opts.get('response_modalities'):
+            if not prompt or opts.get('response_modalities'):
                 raise
+        if len(prompt) > 24000:
+            latest = text_prompt(contents[-1:]) if isinstance(contents, (tuple, list)) else prompt
+            if not latest or len(latest) > 24000:
+                raise ValueError('Latest request too long for fallback')
+            prompt = latest
         options = {k: opts[k] for k in ('system_instruction','temperature','max_output_tokens',
                     'response_mime_type') if opts.get(k) is not None}
         try:
             return check(await asyncio.wait_for(generate_paid(
-                self.bot, HYDROGEN, prompt, options, 'text-fallback'), 2 if structured else 3))
+                self.bot, HYDROGEN, prompt, options, 'text-fallback'), 12))
         except Exception as error:
             print('[Hydrogen backup]', type(error).__name__)
         system = options.get('system_instruction') or ''

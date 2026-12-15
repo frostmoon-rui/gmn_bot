@@ -86,6 +86,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
                 other.assert_not_called()
         send.assert_awaited_once()
         self.assertEqual(send.call_args.kwargs['model'], 'gemini-nano-banana-3')
+        self.assertNotIn('max_output_tokens', send.call_args.kwargs['config'])
         self.assertEqual(send.call_args.kwargs['config']['image_config']['aspect_ratio'], '9:16')
 
     async def test_hydrogen_preserves_lettering_or_uses_original(self):

@@ -50,3 +50,18 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(note_forecast(8, 'today', True), 'dispatched')
             self.assertFalse(claim_weather(8, {}, 'today'))
             self.assertEqual(note_forecast(8, 'today', True), 'duplicate dispatch')
+
+    def test_failure_notice_clears_after_success(self):
+        from gemini_route import announce_failure
+        self.assertTrue(announce_failure('abc', True, 10))
+        self.assertFalse(announce_failure('abc', True, 120))
+        self.assertTrue(announce_failure('abc', True, 191))
+        self.assertFalse(announce_failure('abc', False, 192))
+        self.assertTrue(announce_failure('abc', True, 193))
+
+    async def test_long_history_keeps_latest_for_fallback(self):
+        primary = AsyncMock(side_effect=TimeoutError())
+        route = GeminiRoute(NS(aio=NS(models=NS(generate_content=primary))), NS())
+        with patch('paid_gemini.generate_paid', AsyncMock(return_value=NS(text='ok'))) as paid:
+            await route.generate_content(model=HYDROGEN, contents=['a'*24001, 'latest'])
+            self.assertEqual(paid.call_args.args[2], 'latest')

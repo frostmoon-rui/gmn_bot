@@ -1451,7 +1451,7 @@ async def _call_model_with_history(session_id: str, prompt_text: str, is_random:
         return await asyncio.wait_for(
             client.aio.models.generate_content(
                 model=model_id, contents=current_contents, config=model_config),
-            timeout=12.0
+            timeout=28.0
         )
 
     last_err = ""
@@ -1476,7 +1476,7 @@ async def _call_model_with_history(session_id: str, prompt_text: str, is_random:
                 chat_histories[session_id] = chat_histories[session_id][-MAX_HISTORY_LEN:]
                 return reply_text
         except Exception as e:
-            last_err = str(e)
+            last_err = type(e).__name__
             continue
 
     if chat_histories[session_id]:
@@ -2694,6 +2694,15 @@ async def handle_message_event(ws, data):
         print('[Random interjection skipped]:', group_id, 'Model unavailable; no group error announcement')
         return
 
+    if not is_random_chime:
+        from gemini_route import announce_failure
+        outage = reply_raw.startswith(('No model reply was available','This reply timed out'))
+        notify = announce_failure((msg_type, group_id, user_id), outage)
+        if outage:
+            if notify and addressed:
+                await extensions.send(ws, msg_type, group_id, user_id, reply_raw)
+            return
+
     if is_random_chime and "GMN_NO_INTERJECTION" in reply_raw:
         return
 
@@ -2867,7 +2876,7 @@ async def main():
         result = await asyncio.wait_for(client.aio.models.generate_content(
             model=next(iter(light_gemini_models(AVAILABLE_CHAT_MODELS)), GEMINI_LIGHT_DEFAULT), contents=payload,
             config=gemini_content_config(system_instruction=instruction, temperature=0.1,
-                                         max_output_tokens=768, response_mime_type='application/json')), 10)
+                                         max_output_tokens=768, response_mime_type='application/json')), 18)
         return visible_response_text(result)
 
     async def social_review_loop():
@@ -2908,7 +2917,7 @@ async def main():
                 result = await asyncio.wait_for(generate_paid(
                     sys.modules[__name__], 'gemini-4-neon', payload,
                     dict(system_instruction=instruction, temperature=0.1, max_output_tokens=1024,
-                         response_mime_type='application/json'), 'self-review'), 4.2)
+                         response_mime_type='application/json'), 'self-review'), 20)
                 text = visible_response_text(result)
                 if text and len(text) <= 1600 and isinstance(parsed := json.loads(text), dict) and parsed:
                     return text
@@ -2929,6 +2938,10 @@ async def main():
         review_caller=review_autonomy,
         owner=MASTER_QQ,
         language=lambda: getattr(features, "language", "en"))
+    if autonomy_bridge is not None:
+        router = getattr(autonomy_bridge.adapter.runtime.social, 'review_router', None)
+        if router is not None:
+            router.timeout = 45
     def outreach_allowed(ws, candidate):
         if candidate.kind == 'private':
             who = candidate.target
@@ -2939,7 +2952,7 @@ async def main():
                 return False
             return True
         group = candidate.target
-        event = {'self_id': ws.self_id, 'group_id': group, 'message_type': 'group'}
+        event = {'self_id': ws.self_id, 'group_id': group, 'message_type': 'group', 'user_id': 0}
         return (ws.group_enabled and features.allow_passive(group, 'random', consume=False)
                 and not features.arriving_repeat_active(group)
                 and active_learning.social.chime_allowed(event)

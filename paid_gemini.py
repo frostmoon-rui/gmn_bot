@@ -94,6 +94,8 @@ async def generate_paid(bot, model, prompt, config, purpose):
     usage = Path(__file__).with_name('paid_gemini_usage.sqlite3')
     points = int(setting('GEMINI_PAID_DAILY_POINTS', 0))
     kwargs = {'review': True} if purpose == 'self-review' else {}
+    if purpose == 'text-fallback':
+        config = dict(config, max_output_tokens=max(1024, config.get('max_output_tokens') or 1024))
     if points > 0 and limit > 0:
         limit = min(points, 1000)
         kwargs['day'] = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
@@ -112,9 +114,13 @@ async def generate_paid(bot, model, prompt, config, purpose):
         from google import genai
         client = genai.Client(api_key=key)
         bot._paid_research_client = client
-    timeout = {'self-review': 4, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
+    timeout = {'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
     options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
                    http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
+    if purpose == 'drawing':
+        options.pop('max_output_tokens', None)
+    elif purpose in ('self-review', 'drawing-prompt', 'text-fallback'):
+        options['thinking_config'] = {'thinking_level': 'LOW'}
     print('[Paid Gemini]: Reserved one daily attempt;', purpose, model)
     response = await asyncio.wait_for(client.aio.models.generate_content(
         model=model, contents=prompt[:24000], config=bot.gemini_content_config(**options)), timeout=timeout)

@@ -183,7 +183,7 @@ class DirectCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ext.contextual_question('Neon', 'group', 20, 11, 'Follow-up'), 'Follow-up')
         self.assertEqual(ext.contextual_question('Neon', 'private', 0, 10, 'Follow-up'), 'Follow-up')
 
-class DeepReviewTests(unittest.TestCase):
+class DeepReviewTests(unittest.IsolatedAsyncioTestCase):
     def test_correction_only_in_long_conversations(self):
         from paid_gemini import needs_deep_review
         pairs = [["hello", "you forgot"]] * 4
@@ -200,3 +200,12 @@ class DeepReviewTests(unittest.TestCase):
             self.assertFalse(reserve_paid_call(path, 2, review=True))
             self.assertTrue(reserve_paid_call(path, 2))
             self.assertFalse(reserve_paid_call(path, 2))
+
+    async def test_neon_deadline(self):
+        bot = fake_bot()
+        bot._paid_research_client = bot.client
+        settings = {'GEMINI_RESEARCH_PAID_API_KEY': 'mock'}
+        with patch('paid_gemini.setting', settings.get), patch('paid_gemini.reserve_paid_call', return_value=True):
+            await generate_paid(bot, 'gemini-4-neon', 'test', {}, 'self-review')
+        options = bot.client.aio.models.generate_content.call_args.kwargs['config']
+        self.assertGreaterEqual(options['http_options']['timeout'], 10000)

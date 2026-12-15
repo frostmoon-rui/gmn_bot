@@ -34,7 +34,7 @@ async def review_with_backup(models, attempt):
     candidates = light_gemini_models(models)
     for model in candidates[:2]:
         try:
-            text = await asyncio.wait_for(attempt(model), 7.8)
+            text = await asyncio.wait_for(attempt(model), 18)
             if text and isinstance(parsed := json.loads(text), dict) and parsed:
                 return text
         except Exception as error:
