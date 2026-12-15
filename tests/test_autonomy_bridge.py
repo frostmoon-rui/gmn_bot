@@ -150,3 +150,22 @@ class DesireNoticeTests(unittest.IsolatedAsyncioTestCase):
         await bridge.review_once(7, notify, launch)
         await bridge.review_once(7, notify, launch)
         launch.assert_called_once_with(7)
+
+    async def test_busy_runner_preserves_new_score(self):
+        row = [{"key": "new", "score": 2.5}]
+        store = SimpleNamespace(ranked=Mock(side_effect=[[], row, row, row]))
+        social = SimpleNamespace(storage=SimpleNamespace(desires=store))
+        bridge = AutonomyBridge(SimpleNamespace(runtime=SimpleNamespace(social=social), refresh_review=AsyncMock()))
+        launch = Mock(side_effect=[False, True])
+        notify = AsyncMock(return_value=True)
+        for _ in range(3):
+            await bridge.review_once(7, notify, launch)
+        self.assertEqual(launch.call_count, 2)
+        notify.assert_awaited_once()
+
+    async def test_review_backup_and_specialty_filter(self):
+        from model_catalogs import review_with_backup, eligible
+        self.assertIsNone(eligible("openai", {"id": "gpt-6.3-astra-healthcare"}))
+        attempt = AsyncMock(side_effect=["invalid", '{"engagement":"high"}'])
+        self.assertTrue(await review_with_backup(["gemini-3.8-flash","gemini-3.5-flash-lite"], attempt))
+        self.assertEqual(attempt.await_count, 2)

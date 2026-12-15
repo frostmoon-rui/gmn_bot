@@ -62,7 +62,7 @@ WS_URL = "ws://127.0.0.1:3001"          # NapCat WebSocket address
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
 OPENAI_API_KEY = setting('OPENAI_API_KEY', '').strip()
 GPT_MODEL_NAMES = []
-GPT_MODEL_NAME = "gpt-6-astra"
+GPT_MODEL_NAME = "gpt-6.3-astra"
 
 # Claude: supply the key through ANTHROPIC_API_KEY.
 ANTHROPIC_API_KEY = setting('ANTHROPIC_API_KEY', '').strip()
@@ -100,6 +100,7 @@ MIMO_API_KEY = setting('MIMO_API_KEY', '').strip()
 MIMO_BASE_URL = os.getenv("MIMO_BASE_URL", "https://api.xiaomimimo.com/v1").rstrip("/")
 MIMO_MODEL_NAMES = [
     "mimo-v2.6-pro",
+    "mimo-v2.6-pro-ultraspeed",
     "mimo-v2.6-flash",
 ]
 MIMO_MODEL_NAME = MIMO_MODEL_NAMES[0]
@@ -592,9 +593,9 @@ async def verify_gemini_models(startup_only: bool = False):
 def init_gpt_models():
     from model_catalogs import discover
     global GPT_MODEL_NAMES, GPT_MODEL_NAME
-    fallback = [name.strip() for name in os.getenv('OPENAI_MODELS', 'gpt-6-astra,gpt-6.1-sol,gpt-6.1-terra,gpt-6-luna').split(',') if name.strip()]
+    fallback = [name.strip() for name in os.getenv('OPENAI_MODELS', 'gpt-6.3-astra,gpt-6.2-astra,gpt-6-astra,gpt-6.2-sol,gpt-6.1-sol,gpt-6.1-terra,gpt-6-luna').split(',') if name.strip()]
     GPT_MODEL_NAMES = discover('openai', OPENAI_API_KEY, OPENAI_BASE_URL, GPT_MODEL_NAMES or fallback, TARGET_PROXY)
-    GPT_MODEL_NAME = GPT_MODEL_NAMES[0] if GPT_MODEL_NAMES else 'gpt-6-astra'
+    GPT_MODEL_NAME = GPT_MODEL_NAMES[0] if GPT_MODEL_NAMES else 'gpt-6.3-astra'
     print('[OpenAI text candidates]:', GPT_MODEL_NAMES)
 
 async def verify_gpt_models(startup_only: bool = False):
@@ -2914,14 +2915,14 @@ async def main():
         from response_visibility import visible_response_text
         if not globals().get('GEMINI_API_KEY'):
             return None
-        model = next(iter(light_gemini_models(AVAILABLE_CHAT_MODELS)), None)
-        if model is None:
-            return None
-        result = await client.aio.models.generate_content(
-            model=model, contents=payload,
-            config=gemini_content_config(system_instruction=instruction, temperature=0.1,
-                                         max_output_tokens=512, response_mime_type='application/json'))
-        return visible_response_text(result)
+        from model_catalogs import review_with_backup
+        async def attempt(model):
+            result = await client.aio.models.generate_content(
+                model=model, contents=payload,
+                config=gemini_content_config(system_instruction=instruction, temperature=0.1,
+                                             max_output_tokens=1024, response_mime_type='application/json'))
+            return visible_response_text(result)
+        return await review_with_backup(AVAILABLE_CHAT_MODELS, attempt)
 
     global autonomy_bridge
     autonomy_bridge = await AutonomyBridge.open(

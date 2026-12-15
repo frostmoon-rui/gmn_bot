@@ -9,7 +9,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent / 'model_catalogs_cache'
 EXCLUDE = ('image', 'banana', 'audio', 'asr', 'tts', 'transcri', 'live', 'realtime', 'embedding',
-           'moderation', 'search', 'robotics', 'omni', 'veo', 'antigravity', 'codex', 'instruct', 'customtools', 'computer')
+           'healthcare', 'moderation', 'search', 'robotics', 'omni', 'veo', 'antigravity', 'codex', 'instruct', 'customtools', 'computer')
 # Official OpenAI model directory marks these families shut down (checked 2026-10-28).
 # Do not apply official retirement policy to a user-selected compatible endpoint.
 OPENAI_RETIRED = re.compile(r'^(?:gpt-3\.5(?:-|$)|gpt-4(?:-|$)|gpt-4\.1-nano(?:-|$)|'
@@ -34,6 +34,22 @@ def light_gemini_models(models):
     available = list(dict.fromkeys(name for name in models if name not in GEMINI_RETIRED))
     return sorted(available, key=lambda name: ('flash' not in name, 'lite' not in name, 'preview' in name))
 
+
+
+async def review_with_backup(models, attempt):
+    import asyncio
+    candidates = light_gemini_models(models)
+    flashes = [m for m in candidates if 'flash' in m]
+    for model in (flashes[:2] or candidates[:1]):
+        try:
+            text = await asyncio.wait_for(attempt(model), 4)
+            if text and isinstance(parsed := json.loads(text), dict) and parsed:
+                return text
+        except Exception as error:
+            print('[Review fallback]', model, type(error).__name__)
+            if getattr(error, 'code', None) in (401, 402, 403):
+                break
+    return None
 
 
 def account_blocked(status, detail):
@@ -136,7 +152,9 @@ def discover(provider, key, base, fallback, proxy='', cache_root=None):
         try:
             cached = json.loads(path.read_text(encoding='utf-8'))
             if cached.get('base') == base and cached.get('models'):
-                return prefer_verified(provider, key, base, cached['models'], cache_root)
+                names = [n for n in cached['models'] if isinstance(n, str) and 'healthcare' not in n.lower()]
+                if names:
+                    return prefer_verified(provider, key, base, names, cache_root)
         except (OSError, ValueError, TypeError):
             pass
         return list(dict.fromkeys(fallback))

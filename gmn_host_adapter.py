@@ -176,11 +176,13 @@ class AutonomyBridge:
         ranked = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
         scores = {idea['key']: idea['score'] for idea in ranked}
         previous = self.desire_scores[account]
-        self.desire_scores[account] = scores
         from auto_evolution import MIN_SCORE
         if on_rank_change is not None and any(score >= MIN_SCORE and score > previous.get(key, 0)
                                               for key, score in scores.items()):
-            on_rank_change(account)
+            if on_rank_change(account) is False:
+                # Keep the unaccepted score edge while the single runner is busy.
+                scores = {k: min(v, previous.get(k, 0)) for k, v in scores.items()}
+        self.desire_scores[account] = scores
         seen = self.desire_baseline[account]
         for idea in ranked:
             if idea['key'] not in seen and await on_desire_change(account, idea):
