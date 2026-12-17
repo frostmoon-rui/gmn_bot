@@ -1,6 +1,5 @@
 """Optional boundary between GMN Bot and the independently released runtime."""
 import asyncio
-import dataclasses
 import logging
 import os
 import random
@@ -21,13 +20,6 @@ def voice_rate(value):
 
 
 OUTREACH_VOICE_RATE = voice_rate(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.45"))
-PROACTIVE_EMOTION_HINT = (
-    "When initiating or continuing proactive Hydrogen care/chat, include gentle emotional warmth, "
-    "curiosity, and light playful affection fitting the persona, while keeping it natural and brief. "
-    "When genuinely surprised, thrilled or playfully annoyed, let the first short reaction "
-    "come through in your own words. Avoid insults, forced excitement and stage directions. "
-    "Use ordinary text for spontaneous reactions; reserve the speak tool for explicit requests."
-)
 
 
 def should_send_outreach_voice(text, *, rng=None, rate=None):
@@ -141,11 +133,6 @@ class AutonomyBridge:
                 plan = await self.adapter.prepare(
                     event, text, recent, passive=passive, addressed=addressed,
                     learn=self.learning_allowed(event, legacy))
-            if plan is not None and isinstance(getattr(plan, "prompt", None), str):
-                if PROACTIVE_EMOTION_HINT not in plan.prompt:
-                    updated_prompt = f"{plan.prompt}\n{PROACTIVE_EMOTION_HINT}".strip()
-                    if dataclasses.is_dataclass(plan):
-                        plan = dataclasses.replace(plan, prompt=updated_prompt)
             return plan
         except TimeoutError:
             return None

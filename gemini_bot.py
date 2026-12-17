@@ -2689,6 +2689,7 @@ async def handle_message_event(ws, data):
             transient['transient'] = True
     if autonomy_plan is not None and not bare_ping:
         context_prompt += '\n' + autonomy_plan.prompt
+        context_prompt += '\nUse ordinary text for spontaneous reactions. Reserve the speak tool for explicit requests.'
         if autonomy_plan.transient:
             transient['transient'] = True
     reply_raw = await call_gemini_with_history(session_id, context_prompt, is_random=is_random_chime,
@@ -2753,8 +2754,9 @@ async def handle_message_event(ws, data):
     # Add an optional sticker reply.
     emoji_bonus = ""
     emoji_probability = sticker_reply_probability(cleaned_msg, reply_clean, bool(sticker_img_segments), is_random_chime)
+    restrained = getattr(autonomy_plan, "restrained", False)
     brief_reply = autonomy_plan is not None and autonomy_plan.bubble_limit == 1
-    if not is_random_chime and not brief_reply and not image_requested and emoji_probability > 0 and stolen_emojis and random.random() < emoji_probability:
+    if not restrained and not is_random_chime and not brief_reply and not image_requested and emoji_probability > 0 and stolen_emojis and random.random() < emoji_probability:
         emoji_bonus = await build_stolen_emoji_cq()
 
     if emoji_bonus:
@@ -2772,7 +2774,7 @@ async def handle_message_event(ws, data):
     pacing = autonomy.bubbles(reply_clean, autonomy_plan, group=msg_type == 'group',
                               passive=is_random_chime) if autonomy is not None and autonomy_plan is not None else None
     voice_receipts = None
-    if (autonomy_plan is not None and not is_random_chime and not has_explicit_notebook
+    if (not restrained and autonomy_plan is not None and not is_random_chime and not has_explicit_notebook
             and (msg_type == "private" or (is_talking_to_me and not current_turn["aside"]))):
         from tts_voice import emotional_reply
         voice_receipts = await emotional_reply(ws, msg_type, group_id if msg_type == "group" else user_id,
@@ -2824,7 +2826,7 @@ async def handle_message_event(ws, data):
     if receipts and learner is not None and addressed and not is_random_chime and reply_clean:
         if not reviewed_by_autonomy:
             learner.social.observe(data, cleaned_msg, reply_clean)
-        if not has_explicit_notebook and (msg_type != 'group' or features.active(group_id)):
+        if not restrained and not has_explicit_notebook and (msg_type != 'group' or features.active(group_id)):
             clarification = learner.social.offer(data, cleaned_msg)
             if clarification:
                 await extensions.send(ws, msg_type, group_id, user_id, clarification)
