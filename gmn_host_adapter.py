@@ -45,6 +45,7 @@ def enabled(value):
 class AutonomyBridge:
     def __init__(self, adapter, *, normalize=None, clock=time.monotonic):
         self.adapter = adapter
+        self.outreach_arrivals = None
         self.desire_baseline = {}
         self.desire_scores = {}
         self.normalize = normalize or (lambda text: text)
@@ -271,6 +272,14 @@ class AutonomyBridge:
             return "care follow-ups on"
         return None
 
+    def note_arrival(self, event):
+        if self.outreach_arrivals is None or event.get("post_type") != "message":
+            return
+        kind = event.get("message_type")
+        target = event.get("group_id" if kind == "group" else "user_id")
+        if target and kind in ("private", "group"):
+            self.outreach_arrivals.add((kind, str(target)))
+
     async def outreach_loop(self, socket, allowed, deliver):
         while True:
             await asyncio.sleep(60)
@@ -278,8 +287,12 @@ class AutonomyBridge:
             if self.suspended or not ws or not getattr(ws, "self_id", None):
                 continue
 
-            def permitted(candidate, ws=ws):
-                return not self.suspended and socket() is ws and not getattr(ws, "closed", False) and allowed(ws, candidate)
+            arrivals = self.outreach_arrivals = set()
+
+            def permitted(candidate, ws=ws, arrivals=arrivals):
+                return ((candidate.kind, str(candidate.target)) not in arrivals
+                        and not self.suspended and socket() is ws
+                        and not getattr(ws, "closed", False) and allowed(ws, candidate))
 
             async def send(candidate, text, ws=ws, permitted=permitted):
                 if permitted(candidate):
@@ -303,6 +316,8 @@ class AutonomyBridge:
                 await self.adapter.outreach(int(ws.self_id), permitted, send)
             except Exception as error:
                 LOG.warning("Autonomy outreach tick failed (%s)", type(error).__name__)
+            finally:
+                self.outreach_arrivals = None
 
     async def heartbeat(self):
         while True:

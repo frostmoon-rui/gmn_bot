@@ -3089,6 +3089,8 @@ async def main():
                         continue
                     if event_deduplicator.is_duplicate(data):
                         continue
+                    if autonomy_bridge is not None:
+                        autonomy_bridge.note_arrival(data)
                     session = ('group_' + str(data.get('group_id'))) if data.get('group_id') else ('private_' + str(data.get('user_id')))
                     if data.get('post_type') == 'message' and 'sticker_moderation' in globals() and sticker_moderation.matches(data):
                         extensions.spawn(sticker_moderation.handle(ws, data))

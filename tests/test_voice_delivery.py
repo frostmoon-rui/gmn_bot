@@ -62,6 +62,30 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             if count:
                 self.assertEqual(deliver.await_args.args[-1], path or "hello")
 
+    async def test_incoming_turn_cancels_only_its_own_pending_voice(self):
+        socket = NS(self_id=42)
+        candidate = NS(kind="private", target=11)
+        async def outreach(account, allowed, send):
+            bridge.note_arrival(dict(post_type="message", message_type="group", group_id=11))
+            self.assertTrue(allowed(candidate))
+            await send(candidate, "hello")
+
+        async def synthesize(text):
+            bridge.note_arrival(dict(post_type="message", message_type="private", user_id="11"))
+            return Path("fake.mp3"), "edge"
+
+        bridge = AutonomyBridge(NS(outreach=outreach))
+        deliver = AsyncMock()
+        with (patch("tts_voice._DELIVERIES", {}),
+              patch("gmn_host_adapter.asyncio.sleep", side_effect=[None, asyncio.CancelledError()]),
+              patch("gmn_host_adapter.should_send_outreach_voice", return_value=True),
+              patch("tts_voice.synthesize_voice", side_effect=synthesize) as synth):
+            with self.assertRaises(asyncio.CancelledError):
+                await bridge.outreach_loop(lambda: socket, lambda *_: True, deliver)
+            synth.assert_awaited_once()
+            deliver.assert_not_awaited()
+            self.assertIsNone(bridge.outreach_arrivals)
+
     def test_invalid_configuration(self):
         self.assertEqual(voice_rate("bad"), .45)
         self.assertEqual(voice_rate("nan"), 0)
