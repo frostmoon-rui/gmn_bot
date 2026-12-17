@@ -295,6 +295,20 @@ class Features:
     def chime_cap(group, main_group):
         return 20 if str(group) == str(main_group) else 30
 
+    def early_chime(self, event, count, learner):
+        """Offer one earlier evaluation during active conversation, never bypass delivery limits."""
+        key = str(event["group_id"])
+        if count < 5 or self.prefs["groups"].get(key, {}).get("chime_extra", 0) > 0:
+            return False
+        if learner and learner.attention.resistance(event):
+            return False
+        now = time.monotonic()
+        checks = vars(self).setdefault("_early_checks", {})
+        if now - checks.get(key, -100) < 90:
+            return False
+        checks[key] = now
+        return True
+
     def chime_threshold(self, group, main_group):
         extra = self.prefs['groups'].get(str(group), {}).get('chime_extra', 0)
         secondary = random.randint(5, 10) if str(group) != str(main_group) else 0

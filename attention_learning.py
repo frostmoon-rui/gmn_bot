@@ -36,8 +36,8 @@ class AttentionLearning:
 
     def _group(self, event, create=False):
         key = self._key(event)
-        if create and key not in self.owner.state and len(self.owner.state) < 512:
-            self.owner.state[key] = {'attention': {'updated': self.owner.clock()}}
+        if create and (key in self.owner.state or len(self.owner.state) < 512):
+            self.owner.state.setdefault(key, {}).setdefault('attention', {'updated': self.owner.clock()})
         return self.owner.state.get(key, {}).get('attention')
 
     @staticmethod
@@ -56,6 +56,9 @@ class AttentionLearning:
         if now < row.get('pause_until', 0):
             return False
         return now - row.get('sent', 0) >= CHIME_GAP[self._level(row, now)]
+
+    def resistance(self, event):
+        return self._level(self._group(event) or {}, self.owner.clock())
 
     def chime_sent(self, event, receipt_id):
         if not receipt_id:

@@ -49,7 +49,7 @@ class BudgetError(Exception):
     pass
 
 
-async def decision_request(body):
+async def decision_request(body, *, free_only=False):
     free = setting("GEMINI_API_KEY", "").strip()
     paid = setting("GEMINI_RESEARCH_PAID_API_KEY", "").strip()
     if free and free != paid:
@@ -61,13 +61,15 @@ async def decision_request(body):
                 raise
         except (TimeoutError, urllib.error.URLError, ConnectionError):
             pass
+    if free_only:
+        raise ConnectionError("Free Decision unavailable")
     return await asyncio.wait_for(invoke(body, 0.15, 2), 2.2)
 
 
-async def assess(text, *, review=False):
+async def assess(text, *, review=False, criteria=None):
     if not text or re.search(r'\[CQ:|https?://|\d{7,}|password|secret|api.key|private.only', text, re.I):
         return None
-    questions = ({
+    questions = criteria or ({
         'miss': 'Did the assistant repeat a tool result, miss a correction or fail a concrete request?',
         'deep': 'Does this contain repeated misunderstandings that warrant deeper reflection?',
     } if review else {
@@ -76,7 +78,7 @@ async def assess(text, *, review=False):
     })
     try:
         data = await decision_request(dict(model=DECISION, input=text[-1500:],
-            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}))
+            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}), **({"free_only": True} if criteria else {}))
         scores = {k: data['answers'][k]['noul'] for k in questions}
         if all(type(v) in (float, int) and 0 <= v <= 1 for v in scores.values()):
             return scores

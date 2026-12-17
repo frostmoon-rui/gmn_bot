@@ -61,10 +61,10 @@ def emotion(text):
     return "normal"
 
 
-def reserve_voice(kind, target, text, request="", *, outreach=False):
+def reserve_voice(kind, target, text, request="", *, outreach=False, mood=None):
     if policy:
         return policy.reserve(_DELIVERIES, kind, target, text, request=request,
-                              outreach=outreach, cues=_CUES, quiet=_QUIET)
+                              outreach=outreach, cues=_CUES, quiet=_QUIET, **({"mood": mood} if mood else {}))
     if (not target or kind not in ("private", "group") or not 2 <= len(text) <= (120 if outreach else 90)
             or re.search(r"https?[:/]|www\.|[<>@#\[\]`]|\d{6,}", text, re.I)
             or re.search(_QUIET, request or "", re.I)
@@ -81,18 +81,20 @@ def reserve_voice(kind, target, text, request="", *, outreach=False):
     return True
 
 
-async def emotional_reply(ws, kind, target, reply, request):
+async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=None):
     """Return None for text fallback, or a receipt list after a voice attempt."""
     text = " ".join(reply.replace("[SPLIT]", " ").split())
-    if not reserve_voice(kind, target, text, request):
+    if not reserve_voice(kind, target, text, request, mood=mood):
         return None
     try:
-        path, _ = await asyncio.wait_for(synthesize_voice(text), timeout=5)
+        path, _ = await asyncio.wait_for(synthesize_voice(text, mood=mood) if mood else synthesize_voice(text), timeout=5)
         if not path:
             return None
     except Exception:
         return None
     try:
+        if valid and not valid():
+            return []
         receipt = await send_record(ws, kind, target, path)
         return [receipt] if receipt else []
     except Exception:
@@ -105,13 +107,13 @@ async def emotional_reply(ws, kind, target, reply, request):
             pass
 
 
-async def _synthesize_edge(text: str, out_path: Path) -> bool:
+async def _synthesize_edge(text: str, out_path: Path, *, mood=None) -> bool:
     try:
         import edge_tts
     except ImportError:
         return False
     try:
-        rate, pitch, volume = policy.prosody(emotion(text)) if policy else _PROFILES[emotion(text)]
+        rate, pitch, volume = policy.prosody(mood or emotion(text)) if policy else _PROFILES[emotion(text)]
         communicate = edge_tts.Communicate(
             text,
             voice=DEFAULT_EDGE_VOICE,
@@ -125,7 +127,7 @@ async def _synthesize_edge(text: str, out_path: Path) -> bool:
         return False
 
 
-async def synthesize_voice(text: str) -> tuple[Path | None, str]:
+async def synthesize_voice(text: str, *, mood=None) -> tuple[Path | None, str]:
     """Synthesize text into a local MP3 file via Microsoft Neural TTS. Returns (path, engine_name)."""
     cleaned = _clean_text(text)
     if not cleaned:
@@ -135,7 +137,7 @@ async def synthesize_voice(text: str) -> tuple[Path | None, str]:
     mp3_path = CACHE_DIR / f"tts_{uuid.uuid4().hex}.mp3"
     ready = False
     try:
-        ready = await _synthesize_edge(cleaned, mp3_path)
+        ready = await _synthesize_edge(cleaned, mp3_path, **({"mood": mood} if mood else {}))
         if ready:
             return mp3_path, f"edge:{DEFAULT_EDGE_VOICE}"
         return None, "failed"

@@ -2607,8 +2607,10 @@ async def handle_message_event(ws, data):
             group_trigger_targets[group_id] = features.chime_threshold(group_id, main_group)
 
         if (not will_trigger and not meow_only and not current_turn['aside']
-                and group_msg_counters[group_id] >= group_trigger_targets[group_id]
-                and features.can_interject(data, learner)):
+                and features.can_interject(data, learner)
+                and (group_msg_counters[group_id] >= group_trigger_targets[group_id]
+                     or (autonomy is not None and cleaned_msg and autonomy.learning_allowed(data, learner)
+                         and features.early_chime(data, group_msg_counters[group_id], learner)))):
             is_random_chime = True
             group_msg_counters[group_id] = 0
             group_trigger_targets[group_id] = features.chime_threshold(group_id, main_group)
@@ -2717,7 +2719,11 @@ async def handle_message_event(ws, data):
         return
 
     if is_random_chime and not features.can_interject(data, learner):
-        return
+        if getattr(autonomy_plan, "warmth", None) is not None and autonomy.learning_allowed(data, learner):
+            from group_expression import refresh
+            await refresh(features, data, learner, cleaned_msg, reply_raw)
+        if not features.can_interject(data, learner):
+            return
 
     from bot_actions import parse_action, dispatch
     action = parse_action(reply_raw)
@@ -2781,7 +2787,7 @@ async def handle_message_event(ws, data):
                               passive=is_random_chime) if autonomy is not None and autonomy_plan is not None else None
     voice_receipts = None
     if (not restrained and autonomy_plan is not None and not is_random_chime and not has_explicit_notebook
-            and (msg_type == "private" or (is_talking_to_me and not current_turn["aside"]))):
+            and msg_type == "private"):
         from tts_voice import emotional_reply
         voice_receipts = await emotional_reply(ws, msg_type, group_id if msg_type == "group" else user_id,
                                                reply_clean, cleaned_msg)
@@ -2801,6 +2807,33 @@ async def handle_message_event(ws, data):
         print(f"\n[Group {group_id}] {formatted_current} (random={is_random_chime}, target bubbles={target_splits})")
         at_header = f"[CQ:at,qq={user_id}] " if (is_talking_to_me or has_explicit_notebook) else ""
         async def send_group_reply():
+            def current():
+                return not is_random_chime or (
+                    data.get("_room_generation") == features.room_generation.get(str(group_id))
+                    and not features.arriving_repeat_active(group_id)
+                    and features.allow_passive(group_id, "random", consume=False)
+                    and (learner is None or (learner.social.chime_allowed(data)
+                                             and learner.attention.group_allowed(data))))
+
+            if (not restrained and not has_explicit_notebook and not image_requested
+                    and not getattr(autonomy_plan, "transient", False)
+                    and getattr(autonomy_plan, "format_text", False)
+                    and (is_random_chime or (is_talking_to_me and not current_turn["aside"]))
+                    and getattr(autonomy_plan, "warmth", None) is not None
+                    and autonomy.learning_allowed(data, learner)):
+                from group_expression import tone
+                spoken = " ".join(reply_clean.replace("[SPLIT]", " ").split())
+                mood = await tone(data, learner, autonomy_plan, spoken, cleaned_msg, is_random_chime)
+                if mood in ("heated", "joy", "surprise") and current():
+                    from tts_voice import emotional_reply
+                    result = await emotional_reply(ws, "group", group_id, spoken, cleaned_msg,
+                                                   mood=mood, valid=current)
+                    if result is not None:
+                        from attention_learning import message_id
+                        return [message_id(r) if isinstance(r, dict) else r for r in result]
+            if not current():
+                return []
+
             return await send_multiline_messages(ws, "send_group_msg",
                 {"group_id": group_id, "message": at_header}, reply_clean, **timing)
 
