@@ -6,6 +6,7 @@ import math
 import re
 import tempfile
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 from local_settings import setting
@@ -48,6 +49,21 @@ class BudgetError(Exception):
     pass
 
 
+async def decision_request(body):
+    free = setting("GEMINI_API_KEY", "").strip()
+    paid = setting("GEMINI_RESEARCH_PAID_API_KEY", "").strip()
+    if free and free != paid:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(request_json, "decisions", body, free, 2), 2.1)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (401, 403, 429, 500, 502, 503, 504):
+                raise
+        except (TimeoutError, urllib.error.URLError, ConnectionError):
+            pass
+    return await asyncio.wait_for(invoke(body, 0.15, 2), 2.2)
+
+
 async def assess(text, *, review=False):
     if not text or re.search(r'\[CQ:|https?://|\d{7,}|password|secret|api.key|private.only', text, re.I):
         return None
@@ -55,12 +71,12 @@ async def assess(text, *, review=False):
         'miss': 'Did the assistant repeat a tool result, miss a correction or fail a concrete request?',
         'deep': 'Does this contain repeated misunderstandings that warrant deeper reflection?',
     } if review else {
-        'welcome': 'Would an unsolicited short friendly comment be welcome and useful right now?',
+        'welcome': 'Does the group message invite others to participate, ask an open question, or offer a clear playful opening for a short reply? Exclude mere statements.',
         'quiet': 'Is someone asking for silence, arguing, talking to someone else or repeating a chain?',
     })
     try:
-        data = await asyncio.wait_for(invoke(dict(model=DECISION, input=text[-1500:],
-            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}), 0.15, 2), 2.2)
+        data = await decision_request(dict(model=DECISION, input=text[-1500:],
+            questions={k:dict(type='noul', instructions=v) for k,v in questions.items()}))
         scores = {k: data['answers'][k]['noul'] for k in questions}
         if all(type(v) in (float, int) and 0 <= v <= 1 for v in scores.values()):
             return scores
@@ -71,7 +87,7 @@ async def assess(text, *, review=False):
 
 async def allow_chime(text):
     scores = await assess(text)
-    return scores is None or (scores['quiet'] < .55 and scores['welcome'] >= .60)
+    return scores is not None and (scores['quiet'] < .55 and scores['welcome'] >= .60)
 
 
 async def review_hint(payload):

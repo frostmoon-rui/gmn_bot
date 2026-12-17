@@ -72,6 +72,9 @@ class AutonomyBridge:
             from gmn_autonomy.adapters.gmn_host_adapter import GmnHostAdapter
 
             runtime = await ActiveLearningRuntime.open(database, model, **options)
+            if hasattr(runtime.social, "passive_decider"):
+                from gemini_special import allow_chime
+                runtime.social.passive_decider = allow_chime
             if hasattr(runtime.social, 'owner'):
                 runtime.social.owner = owner
             return cls(GmnHostAdapter(runtime), normalize=normalize)
@@ -134,7 +137,7 @@ class AutonomyBridge:
         if self.suspended or self.clock() < self.speech_retry_at:
             return None
         try:
-            async with asyncio.timeout(1.6):
+            async with asyncio.timeout(5.0 if passive else 1.6):
                 plan = await self.adapter.prepare(
                     event, text, recent, passive=passive, addressed=addressed,
                     learn=self.learning_allowed(event, legacy))

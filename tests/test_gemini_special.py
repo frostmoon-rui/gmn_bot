@@ -9,17 +9,32 @@ import gemini_special as gs
 
 
 class SpecialTests(unittest.IsolatedAsyncioTestCase):
-    async def test_decisions_are_advisory(self):
+    async def test_free_decision_and_metered_fallback(self):
+        keys = {"GEMINI_API_KEY": "primary", "GEMINI_RESEARCH_PAID_API_KEY": "backup"}
+        with patch.object(gs, "setting", side_effect=keys.get), patch.object(gs, "request_json", return_value={}) as free, patch.object(gs, "invoke") as paid:
+            await gs.decision_request({})
+            paid.assert_not_awaited()
+            free.side_effect = gs.urllib.error.HTTPError("", 429, "quota", {}, None)
+            await gs.decision_request({})
+            paid.assert_awaited_once_with({}, .15, 2)
+            keys["GEMINI_API_KEY"] = "backup"
+            await gs.decision_request({})
+            self.assertEqual(free.call_count, 2)
+            self.assertEqual(paid.await_count, 2)
+
+    @patch.object(gs, "setting", return_value="")
+    async def test_decisions_are_advisory(self, settings):
         with patch.object(gs, 'invoke', AsyncMock(return_value={'answers': {
                 'quiet':{'noul':.8}, 'welcome':{'noul':.9}}})) as api:
             self.assertFalse(await gs.allow_chime('a conversation'))
             self.assertEqual(api.call_args.args[1], .15)
             api.side_effect = TimeoutError()
-            self.assertTrue(await gs.allow_chime('a conversation'))
+            self.assertFalse(await gs.allow_chime('a conversation'))
             await gs.review_hint(json.dumps(dict(kind='private', turns=[1,2])))
             self.assertEqual(api.await_count, 2)
 
-    async def test_review(self):
+    @patch.object(gs, "setting", return_value="")
+    async def test_review(self, settings):
         with patch.object(gs, 'invoke', AsyncMock(return_value={'answers': {
                 'miss':{'noul':.8}, 'deep':{'noul':.95}}})):
             hint, deeper = await gs.review_hint(json.dumps(dict(kind='group', turns=[['hi','hello']]*2)))

@@ -2625,11 +2625,8 @@ async def handle_message_event(ws, data):
             await extensions.send(ws, msg_type, group_id, user_id, autonomy.privacy_notice())
             return
 
-    if (is_random_chime and not addressed and autonomy_plan is not None
-            and RESEARCH_PAID_ENABLED and autonomy.learning_allowed(data, learner)):
-        from gemini_special import allow_chime
-        if not await allow_chime(cleaned_msg):
-            return
+    if is_random_chime and autonomy is not None and autonomy_plan is None:
+        return
 
     target_splits = 1 if is_random_chime else random.choices([1, 2, 3], weights=[60, 30, 10])[0]
     confirmed_length = learner.social.confirmed_length(data) if learner is not None and addressed and autonomy_plan is None else None
@@ -2938,9 +2935,9 @@ async def main():
         from model_catalogs import review_with_backup
         from paid_gemini import generate_paid, needs_deep_review
         from gemini_special import review_hint
-        hint, deeper = await review_hint(payload) if RESEARCH_PAID_ENABLED else ('', False)
+        hint, deeper = await review_hint(payload)
         instruction += hint
-        if deeper or needs_deep_review(payload):
+        if RESEARCH_PAID_ENABLED and (deeper or needs_deep_review(payload)):
             try:
                 result = await asyncio.wait_for(generate_paid(
                     sys.modules[__name__], 'gemini-4-neon', payload,
