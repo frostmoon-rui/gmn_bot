@@ -195,7 +195,9 @@ async def run(bot, ws, event, job, raw, messages):
                     if duration > 600:
                         return await send(messages['usage'])
                     mp3 = await asyncio.to_thread(encode_mp3,engine.ffmpeg,wav,root/'voice.mp3')
-                    text = await transcribe(await asyncio.to_thread(mp3.read_bytes),duration)
+                    from role_bindings import capability
+                    listen = capability(bot, "transcribe", transcribe)
+                    text = await listen(await asyncio.to_thread(mp3.read_bytes), duration)
                     for i in range(0,len(text),1400):
                         await send(text[i:i+1400])
                 else:

@@ -57,13 +57,19 @@ class AutonomyBridge:
         self.speech_retry_at = 0.0
 
     @classmethod
-    async def open(cls, switch, database, model, *, normalize=None, owner=0, **options):
+    async def open(cls, switch, database, model, *, normalize=None, owner=0, draw=None, **options):
         if not enabled(switch):
             return None
         try:
             from gmn_autonomy import ActiveLearningRuntime
             from gmn_autonomy.adapters.gmn_host_adapter import GmnHostAdapter
 
+            if draw is not None:
+                import inspect
+                from role_bindings import bindings
+                if "decision_caller" in inspect.signature(ActiveLearningRuntime).parameters:
+                    for key, provider in bindings(options.get("review_caller"), draw).items():
+                        options.setdefault(key, provider)
             runtime = await ActiveLearningRuntime.open(database, model, **options)
             if hasattr(runtime.social, "passive_decider"):
                 from gemini_special import allow_chime
@@ -301,7 +307,9 @@ class AutonomyBridge:
                             from tts_voice import synthesize_voice, reserve_voice
                             audio_path = None
                             if reserve_voice(candidate.kind, candidate.target, text.strip(), outreach=True):
-                                audio_path, _ = await synthesize_voice(text.strip())
+                                providers = getattr(getattr(self.adapter, "runtime", None), "capabilities", {})
+                                speak = providers.get("edge_tts") or synthesize_voice
+                                audio_path, _ = await speak(text.strip())
                         except Exception as error:
                             LOG.warning("Voice synthesis unavailable (%s)", type(error).__name__)
                             audio_path = None

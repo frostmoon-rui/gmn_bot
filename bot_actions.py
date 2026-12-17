@@ -304,7 +304,8 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
         await reply(await bot.videos.command(event,commands['video']+(':'+args['url'] if args.get('url') else ''),True,ws))
         return
     if tool=='image':
-        output=await bot.generate_ai_image(args['prompt'],user,(event.get('sender') or {}).get('nickname',''))
+        from role_bindings import capability
+        output=await capability(bot, "nano_banana", bot.generate_ai_image)(args['prompt'],user,(event.get('sender') or {}).get('nickname',''))
         await bot.send_multiline_messages(ws,'send_group_msg' if kind=='group' else 'send_private_msg',
             {'group_id' if kind=='group' else 'user_id':group if kind=='group' else user,
              'message':'[CQ:at,qq='+str(user)+']' if kind=='group' else ''},output)
@@ -317,7 +318,8 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
         return
     if tool=='speak':
         from tts_voice import synthesize_voice, send_record
-        audio_path, _ = await synthesize_voice(args['text'])
+        from role_bindings import capability
+        audio_path, _ = await capability(bot, "edge_tts", synthesize_voice)(args['text'])
         if audio_path:
             return await send_record(ws, kind, group if kind == 'group' else user, audio_path)
         await reply(args['text'])

@@ -2964,7 +2964,7 @@ async def main():
         if not globals().get('GEMINI_API_KEY') or not AVAILABLE_CHAT_MODELS:
             return None
         result = await client.aio.models.generate_content(
-            model=AVAILABLE_CHAT_MODELS[0], contents=payload,
+            model="gemini-4-hydrogen" if "gemini-4-hydrogen" in AVAILABLE_CHAT_MODELS else AVAILABLE_CHAT_MODELS[0], contents=payload,
             config=gemini_content_config(system_instruction=instruction, temperature=0.6,
                                          max_output_tokens=768))
         return visible_response_text(result)
@@ -3001,7 +3001,7 @@ async def main():
     autonomy_bridge = await AutonomyBridge.open(
         setting('ENABLE_AUTONOMY', True),
         Path(__file__).resolve().parent / 'autonomy.local.sqlite3', generate_autonomy,
-        review_caller=review_autonomy,
+        review_caller=review_autonomy, draw=globals().get("generate_ai_image"),
         owner=MASTER_QQ,
         language=lambda: getattr(features, "language", "en"))
     if autonomy_bridge is not None:
