@@ -39,7 +39,7 @@ async def invoke(body, cost, timeout):
     if not key or not limit or int(setting('GEMINI_PAID_DAILY_CALL_LIMIT', 4)) <= 0:
         raise RuntimeError('Disabled')
     if not await asyncio.to_thread(reserve_paid_call, Path(__file__).with_name('paid_gemini_usage.sqlite3'),
-                                   limit, cost=cost):
+                                   limit, cost=cost, protect=True):
         raise BudgetError()
     endpoint = 'decisions' if body['model'] == DECISION else 'interactions'
     return await asyncio.to_thread(request_json, endpoint, body, key, timeout)

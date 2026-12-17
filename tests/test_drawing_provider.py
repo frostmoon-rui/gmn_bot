@@ -62,10 +62,10 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
             paid.assert_not_awaited()
 
     async def test_low_budget_uses_one_1k_request(self):
-        await self.check_image_tier(75, '1K')
+        await self.check_image_tier(65, '1K')
 
     async def test_balanced_default_uses_36_points(self):
-        await self.check_image_tier(64, '2K')
+        await self.check_image_tier(54, '2K')
 
     async def check_image_tier(self, spent, resolution):
         from paid_gemini import reserve_paid_call
@@ -86,7 +86,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
             with patch('local_settings.setting', settings.get), patch('paid_gemini.setting', settings.get), \
                     patch('paid_gemini.reserve_paid_call', reserve), patch('drawing_provider.fetch_pollinations_image') as other:
                 self.assertEqual(await generate_drawing(bot, 'cat', 9, 16, aspect_ratio='9:16'), image)
-                self.assertFalse(reserve_paid_call(db, 100))
+                self.assertFalse(reserve_paid_call(db, 100, protect=True))
                 with self.assertRaisesRegex(RuntimeError, 'budget'):
                     await generate_drawing(bot, 'cat', 1, 1)
                 other.assert_not_called()
@@ -128,7 +128,7 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
         settings = dict(GEMINI_RESEARCH_PAID_API_KEY='mock', GEMINI_PAID_DAILY_POINTS=100)
         with TemporaryDirectory() as folder:
             db = Path(folder) / 'budget.db'
-            self.assertTrue(reserve_paid_call(db, 100, cost=69))
+            self.assertTrue(reserve_paid_call(db, 100, cost=59))
             def reserve(path, limit, **kwargs):
                 return reserve_paid_call(db, limit, **kwargs)
             with patch('paid_gemini.setting', settings.get), patch('paid_gemini.reserve_paid_call', reserve):
@@ -136,4 +136,4 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await compose_prompt(bot, 'cat'), 'cat')
             send.assert_awaited_once()
             self.assertTrue(reserve_paid_call(db, 100, cost=25))
-            self.assertFalse(reserve_paid_call(db, 100))
+            self.assertFalse(reserve_paid_call(db, 100, protect=True))

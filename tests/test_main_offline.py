@@ -261,7 +261,7 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         self.scope['describe_image_via_ai'].assert_awaited_once_with(
             blob, 'image/png', question='What does this mean?')
         self.scope['save_stolen_emoji_async'].assert_not_awaited()
-        self.assertIn('voltage 12 V', self.scope['call_gemini_with_history'].call_args.args[1])
+        self.scope['call_gemini_with_history'].assert_not_awaited()
         self.assertIn('12 V', self.sent[-1]['text'])
 
     async def test_embedded_quote_prefers_structured_photo_over_placeholder(self):
@@ -516,7 +516,11 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
     async def test_morning_greeting_with_other_mention_and_stickers(self):
         self.scope['features'].prefs['groups']['20'] = {'mode': 'quiet'}
         self.scope['download_image_as_bytes'] = AsyncMock(return_value=(b'image', 'image/png'))
-        self.scope['describe_image_via_ai'] = AsyncMock(return_value='Good morning')
+        from unittest.mock import patch
+        local = AsyncMock(return_value='Good morning')
+        stub = patch("vision_answer.local_text", local)
+        stub.start()
+        self.addCleanup(stub.stop)
         for segment in (
             {'type': 'text', 'data': {'text': 'Good morning'}},
             {'type': 'image', 'data': {'summary': '[' + 'Good morning' + ']'}},
@@ -526,7 +530,7 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
             event['message'] = [{'type': 'at', 'data': {'qq': '11'}}, segment]
             await self.scope['handle_message_event'](self.ws, event)
         self.assertEqual(len(self.sent), 3)
-        self.scope['describe_image_via_ai'].assert_awaited_once()
+        local.assert_awaited_once()
 
     async def test_real_mention_of_someone_else_overrides_text_alias(self):
         call = self.scope['call_gemini_with_history'] = AsyncMock()

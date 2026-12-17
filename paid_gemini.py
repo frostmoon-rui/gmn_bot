@@ -24,7 +24,7 @@ def text_points(model, inputs, outputs):
     return max(.01, math.ceil((inputs + 5 * outputs) * 99 * factor / 1000) / 100)
 
 
-def settle_text(path, day, reserved, model, usage):
+def settle_text(path, day, reserved, model, usage, vision=False):
     inputs = getattr(usage, 'prompt_token_count', None)
     total = getattr(usage, 'total_token_count', None)
     if type(inputs) is not int or type(total) is not int or not 0 <= inputs <= total or total == 0:
@@ -33,9 +33,17 @@ def settle_text(path, day, reserved, model, usage):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
                    (actual - reserved, day))
+        if vision:
+            db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
+                       (actual - reserved, day + "/vision"))
+
+
+def vision_reserve(limit):
+    return min(10, max(0, limit * .10))
 
 
 PAID_MODELS = {
+    'vision': ('gemini-4-hydrogen', 'gemini-4-neon'),
     'drawing': (PAID_DRAWING_MODEL,),
     'drawing-prompt': ('gemini-4-hydrogen',),
     'self-review': ('gemini-4-neon',),
@@ -60,7 +68,7 @@ def needs_deep_review(payload):
         return False
 
 
-def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None):
+def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, vision=False, protect=False):
     """Count attempts before sending, even when an upstream response later fails."""
     if (not all(type(x) in (int, float) and math.isfinite(x) for x in (limit, cost, leave))
             or limit <= 0 or leave < 0 or cost < 0.01):
@@ -71,6 +79,9 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None):
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
+        if protect and not vision:
+            used = connection.execute("SELECT calls FROM daily_calls WHERE day=?", (day + "/vision",)).fetchone()
+            leave += max(0, vision_reserve(limit) - (used[0] if used else 0))
         if round(count + cost + leave, 2) > limit:
             return False
         monthly = connection.execute(
@@ -78,6 +89,10 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None):
             (day[:7] + '-%',)).fetchone()[0]
         if round(monthly + cost + leave, 2) > MONTH_POINTS:
             return False
+        if vision:
+            connection.execute("INSERT INTO daily_calls(day,calls) VALUES (?,?) "
+                               "ON CONFLICT(day) DO UPDATE SET calls=ROUND(calls+excluded.calls,2)",
+                               (day + "/vision", cost))
         if review:
             marker = day + '/self-review'
             if connection.execute('SELECT 1 FROM daily_calls WHERE day=?', (marker,)).fetchone():
@@ -109,14 +124,30 @@ async def generate_paid(bot, model, prompt, config, purpose):
     if points > 0 and limit > 0:
         limit = min(points, 1000)
         kwargs['day'] = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
-        if model == PAID_DRAWING_MODEL:
+        if purpose == 'vision':
+            if (not isinstance(prompt, list) or not 2 <= len(prompt) <= 10
+                    or not isinstance(prompt[-1], str) or len(prompt[-1]) > 4200):
+                raise ValueError("Expected images and one question")
+            for part in prompt[:-1]:
+                inline = getattr(part, "inline_data", None)
+                if not getattr(inline, "data", None) or not inline.mime_type.startswith("image/"):
+                    raise ValueError("Expected inline image")
+            kwargs["cost"] = text_points(model, len(prompt[-1].encode()) + 2048 * (len(prompt)-1), 1024)
+        elif model == PAID_DRAWING_MODEL:
             kwargs['cost'] = IMAGE_COSTS[size_key]
         else:
             size = len(prompt[:24000].encode()) + len(str(config.get('system_instruction','')).encode())
             kwargs['cost'] = text_points(model, size + 64, min(config.get('max_output_tokens', 4096), 4096))
     if purpose == 'drawing-prompt':
         kwargs['leave'] = IMAGE_POINTS if points > 0 else 1
-    timeout = {'text-fallback': 12, 'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
+    if purpose == "vision":
+        if points <= 0:
+            raise PaidBudgetExhausted("Vision requires a points budget")
+        kwargs["vision"] = True
+        config = dict(config, max_output_tokens=1024)
+    elif points > 0:
+        kwargs["protect"] = True
+    timeout = {"vision": 9, 'text-fallback': 12, 'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
     options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
                    http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
     if purpose == 'drawing':
@@ -138,7 +169,7 @@ async def generate_paid(bot, model, prompt, config, purpose):
     if points > 0 and model != PAID_DRAWING_MODEL:
         try:
             await asyncio.to_thread(settle_text, usage, kwargs['day'], kwargs['cost'], model,
-                                    getattr(response, 'usage_metadata', None))
+                                    getattr(response, 'usage_metadata', None), purpose == 'vision')
         except sqlite3.Error:
             print('[Paid Gemini] Settlement unavailable, retaining reservation')
     return response

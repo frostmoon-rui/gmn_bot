@@ -57,7 +57,7 @@ class AutonomyBridge:
         self.speech_retry_at = 0.0
 
     @classmethod
-    async def open(cls, switch, database, model, *, normalize=None, owner=0, draw=None, **options):
+    async def open(cls, switch, database, model, *, normalize=None, owner=0, draw=None, vision=None, **options):
         if not enabled(switch):
             return None
         try:
@@ -68,6 +68,8 @@ class AutonomyBridge:
                 import inspect
                 from role_bindings import bindings
                 if "decision_caller" in inspect.signature(ActiveLearningRuntime).parameters:
+                    if "vision_caller" in inspect.signature(ActiveLearningRuntime).parameters:
+                        options.setdefault("vision_caller", vision)
                     for key, provider in bindings(options.get("review_caller"), draw).items():
                         options.setdefault(key, provider)
             runtime = await ActiveLearningRuntime.open(database, model, **options)

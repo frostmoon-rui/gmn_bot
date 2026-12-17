@@ -26,9 +26,11 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             chat, review, draw = AsyncMock(), AsyncMock(), AsyncMock()
             bridge = await AutonomyBridge.open(True, Path(directory) / "test.db", chat,
-                                               review_caller=review, draw=draw)
+                                               review_caller=review, draw=draw, vision=chat)
             runtime = bridge.adapter.runtime
             host = SimpleNamespace(autonomy_bridge=bridge)
+            if "vision" in runtime.capabilities:
+                self.assertIs(runtime.capabilities["vision"], chat)
             self.assertIs(runtime.outreach.gate.caller, decide)
             self.assertIs(runtime.outreach.router.caller, chat)
             self.assertIs(runtime.social.review_router.caller, review)
