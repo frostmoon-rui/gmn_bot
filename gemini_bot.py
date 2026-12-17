@@ -1870,7 +1870,7 @@ async def handle_message_event(ws, data):
         reply_info = {"user_id": rep_uid, "nickname": rep_name, "text": rep_text, "raw_message": reply_raw_msg,
                       "weather_place": quoted_map_place(rep)}
     else:
-        rep_match = re.search(r"\[CQ:reply,id=(-?\d+)\]", raw_msg)
+        rep_match = re.search(r"\[CQ:reply,id=(-?\d+)(?:,[^\]]*)?\]", raw_msg)
         if rep_match:
             r_id = int(rep_match.group(1))
             if r_id in msg_cache and reply_belongs_to(msg_cache[r_id], data):
@@ -1924,9 +1924,11 @@ async def handle_message_event(ws, data):
                 return
     if autonomy is not None and msg_type == 'group':
         autonomy.note_room(data, cleaned_msg)
+    from location_prompt_reply import cached_prompt
+    binding_quote = cached_prompt(msg_cache, raw_msg, data, user_id, self_id) or reply_info
     from location_prompt_reply import city_from_binding_reply
     if not directed_elsewhere and not regions_data.get(str(user_id), {}).get('location'):
-        city = city_from_binding_reply(cleaned_msg, reply_info, user_id, self_id, msg_type, ('Weather is unavailable, meow. Use set location:city to bind your area.', 'Reply to this message with your city to save it and check the weather.'))
+        city = city_from_binding_reply(cleaned_msg, binding_quote, user_id, self_id, msg_type, ('Weather is unavailable, meow. Use set location:city to bind your area.', 'Reply to this message with your city to save it and check the weather.'))
         if city:
             extensions.start_prompt_binding(ws, msg_type, group_id, user_id, city)
             return
@@ -2506,7 +2508,10 @@ async def handle_message_event(ws, data):
 
     if greeting or daily_weather:
         reply = greeting_reply if greeting else ('Weather is temporarily unavailable for your saved area.' if user_reg and user_reg.get("location") else 'Reply to this message with your city to save it and check the weather. You can also use set location:city.')
-        await extensions.send(ws, msg_type, group_id, user_id, reply)
+        receipt = await extensions.send(ws, msg_type, group_id, user_id, reply)
+        if not greeting and not (user_reg and user_reg.get("location")):
+            from location_prompt_reply import cache_prompt
+            cache_prompt(msg_cache, receipt, msg_type, group_id, user_id, self_id, reply)
         return
 
     # 5. Filter and trigger group messages
@@ -2689,6 +2694,7 @@ async def handle_message_event(ws, data):
             transient['transient'] = True
     if autonomy_plan is not None and not bare_ping:
         context_prompt += '\n' + autonomy_plan.prompt
+        context_prompt += '\nFor genuine requests, help before banter. Never withhold an answer for a joke or insult the speaker. If asked again, drop the bit and answer directly.'
         context_prompt += '\nUse ordinary text for spontaneous reactions. Reserve the speak tool for explicit requests.'
         if autonomy_plan.transient:
             transient['transient'] = True
@@ -2728,7 +2734,7 @@ async def handle_message_event(ws, data):
         return
     search_plan = parse_search_request(reply_raw)
     if search_plan and not is_random_chime and (addressed or (hit_keyword and not is_talking_to_other)):
-        tip = extensions.start_model_search(ws, msg_type, group_id, user_id, search_plan)
+        tip = extensions.start_model_search(ws, msg_type, group_id, user_id, search_plan, original=cleaned_msg)
         if tip:
             await extensions.send(ws, msg_type, group_id, user_id, tip)
         return

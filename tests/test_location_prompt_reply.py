@@ -30,3 +30,21 @@ class LocationPromptTests(unittest.IsolatedAsyncioTestCase):
         ext.resolve_weather_point.return_value = {'status': 'needs_city'}
         await ext._bind_prompt_city(None, 'group', 2, 8, 'Ambiguous')
         self.assertNotIn('8', ext.b.regions_data)
+
+
+class RoutingTests(unittest.TestCase):
+    def test_prompt_receipt_scope(self):
+        from location_prompt_reply import cache_prompt, cached_prompt
+        cache = {}
+        cache_prompt(cache, {"message_id": -12}, "group", 3, 7, 55, "City?")
+        raw = "[CQ:reply,id=-12,extra=1]Example"
+        event = dict(message_type="group", group_id=3)
+        self.assertTrue(cached_prompt(cache, raw, event, 7, 55))
+        self.assertFalse(cached_prompt(cache, raw, event, 8, 55))
+        self.assertFalse(cached_prompt(cache, raw, dict(event, group_id=4), 7, 55))
+
+    def test_advice_is_scoped(self):
+        from bot_extensions import meal_advice
+        self.assertTrue(meal_advice("Recommend a filling combo"))
+        self.assertFalse(meal_advice("Latest KFC menu prices"))
+        self.assertFalse(meal_advice("Recommend a meal for allergies"))

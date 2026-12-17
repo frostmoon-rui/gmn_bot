@@ -698,7 +698,7 @@ class Extensions:
         if len(self.source_records) > 300:
             self.source_records.pop(next(iter(self.source_records)))
 
-    def start_model_search(self, ws, kind, group, user, plan):
+    def start_model_search(self, ws, kind, group, user, plan, *, original=""):
         now = asyncio.get_running_loop().time()
         if user in self.search_users:
             return 'Your previous research request is still running. Please wait.'
@@ -709,7 +709,7 @@ class Extensions:
             self.auto_search_times.pop(next(iter(self.auto_search_times)))
         self.search_users.add(user)
         self.spawn(with_progress(
-            self.search_job(ws, kind, group, user, plan['query'], mode=plan['mode'], topic=plan.get('topic', '')), self.send, ws, kind, group, user,
+            self.search_job(ws, kind, group, user, plan['query'], mode=plan['mode'], topic=plan.get('topic', ''), original=original), self.send, ws, kind, group, user,
         ))
         print('[Model-requested research]:', plan['mode'], 'background retrieval started')
         return ''
@@ -780,9 +780,9 @@ class Extensions:
         raw = re.sub(r'<(script|style)\b[^>]*>.*?</\1>', '', raw, flags=re.S | re.I)
         return html.unescape(re.sub('<[^>]+>', ' ', raw))[:40000]
 
-    async def search_job(self, ws, kind, group, user, query, model='mimo-v2.6-flash', mode='web', topic=''):
+    async def search_job(self, ws, kind, group, user, query, model='mimo-v2.6-flash', mode='web', topic='', *, original=""):
         feature = (model, mode)
-        contextual = self.contextual_question(feature, kind, group, user, query)
+        contextual = self.contextual_question(feature, kind, group, user, original or query)
 
         async def run():
             print('[Research]: Independent Python process started web, encyclopedia and news retrieval')
@@ -795,6 +795,12 @@ class Extensions:
                     result = await self.python_search(query, mode, topic)
             except Exception as error:
                 if model != RESEARCH_MODE:
+                    advice = meal_advice(original or query)
+                    if advice:
+                        self.remember_sources(kind, group, user, [])
+                        await self.send(ws, kind, group, user, advice)
+                        self.remember_model_turn(feature, kind, group, user, original or query, advice)
+                        return
                     raise
                 print('[Pro research fallback]:', type(error).__name__, '; continuing with MiMo 2.6 Pro')
                 result = {'pages': [], 'warnings': []}
@@ -813,8 +819,17 @@ class Extensions:
                     return
                 for chunk in reply_chunks(report):
                     await self.send(ws, kind, group, user, chunk)
-                self.remember_model_turn(feature, kind, group, user, query, report)
+                self.remember_model_turn(feature, kind, group, user, original or query, report)
                 return
+            from search_worker import has_domain, is_recent_query
+            if not pages or ((mode == "latest" or is_recent_query(query)) and
+                             all(has_domain(p.get("url", ""), "wikipedia.org") for p in pages)):
+                advice = meal_advice(original or query)
+                if advice:
+                    self.remember_sources(kind, group, user, [])
+                    await self.send(ws, kind, group, user, advice)
+                    self.remember_model_turn(feature, kind, group, user, original or query, advice)
+                    return
             if not pages:
                 states = {row.get('state') for row in result.get('search_diagnostics', [])}
                 unavailable = states & {'javascript-required','verification-required','consent-required','request-failed'}
@@ -822,7 +837,6 @@ class Extensions:
                           if unavailable else 'The retrieved results did not contain enough relevant evidence, meow. I will not guess.')
                 await self.send(ws, kind, group, user, notice)
                 return
-            from search_worker import has_domain, is_recent_query
             if (mode == 'latest' or is_recent_query(query)) and all(has_domain(p.get('url', ''), 'wikipedia.org') for p in pages):
                 await self.send(ws, kind, group, user,
                     'Only encyclopedia background was found; the latest official information has not been verified, so I cannot confirm the current situation.')
@@ -847,7 +861,7 @@ class Extensions:
             self.remember_sources(kind, group, user, urls)
             report = compact_reply(report, 240) or 'Material was retrieved, but no reliable conclusion could be generated.'
             await self.send(ws, kind, group, user, report)
-            self.remember_model_turn(feature, kind, group, user, query, report)
+            self.remember_model_turn(feature, kind, group, user, original or query, report)
         try:
             if model == RESEARCH_MODE:
                 await run()
@@ -1196,3 +1210,16 @@ class Extensions:
             except Exception as error:
                 print('[Independent earthquake check failed]:', type(error).__name__)
             await asyncio.sleep(20)
+
+
+def meal_advice(text):
+    """Offer a selection strategy without inventing a live menu or price."""
+    if not re.search(r"\b(?:meal|combo|burger|kfc|lunch|dinner)\b", text, re.I):
+        return ""
+    if not re.search(r"recommend|suggest|filling|budget|value|what to (?:eat|order)", text, re.I):
+        return ""
+    if re.search(r"allerg|diabet|medical|pregnan|vegan|vegetarian", text, re.I):
+        return ""
+    return ("I couldn't verify today's menu. For a filling meal I'd start with a burger or rice bowl, "
+            "then add a protein side before spending on drinks. Compare the pickup and delivery totals "
+            "after fees. Send a menu screenshot and I can pick a combination within your budget.")
