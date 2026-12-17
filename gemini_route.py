@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from contextvars import ContextVar
 from collections import Counter, OrderedDict
 from model_catalogs import FLASH_RESERVE, flash_candidates
 from types import SimpleNamespace
@@ -43,6 +44,31 @@ def text_prompt(contents):
     return '\n'.join(lines)
 
 
+passive_turn = ContextVar("passive_turn", default=False)
+
+
+def compact_history(contents, prompt):
+    """Preserve complete recent turns and the entire current request."""
+    if not isinstance(contents, (list, tuple)) or len(contents) < 2 or not prompt:
+        return prompt
+    if not all(getattr(turn, "role", None) in ("user", "model") for turn in contents):
+        return prompt
+    if len(prompt) <= 3200 and len(contents) <= 5:
+        return prompt
+    latest = text_prompt(contents[-1:])
+    if not latest or len(latest) > 24000:
+        return None
+    if len(prompt) > 24000:
+        return latest
+    for start in range(max(0, len(contents)-5), len(contents)-1):
+        if getattr(contents[start], "role", None) != "user":
+            continue
+        recent = text_prompt(contents[start:])
+        if recent and len(recent) <= 3200:
+            return recent
+    return latest
+
+
 class RoutedReply:
     """Preserve SDK properties without mutating its response object."""
     def __init__(self, response, provider):
@@ -59,6 +85,7 @@ class GeminiRoute:
         self.cooldown = {}
         self.failures = Counter()
         self.stats = Counter()
+        self.quota_limited = set()
         self.preferred_flash = {}
         self.aio = SimpleNamespace(models=self, aclose=getattr(client.aio, 'aclose', None))
 
@@ -72,11 +99,13 @@ class GeminiRoute:
         elapsed = round((time.monotonic() - started) * 1000)
         code = getattr(error, 'code', None) or getattr(error, 'status_code', None)
         print('[Model route]', name, kind, status, code, elapsed, 'ms')
+        self.quota_limited.discard(key)
         if error is None:
             self.failures.pop(key, None)
             self.cooldown.pop(key, None)
             return
         if str(code) == '429':
+            self.quota_limited.add(key)
             delay = 30
         elif name in FLASH_RESERVE and str(code) in ('403', '404'):
             delay = 600
@@ -148,20 +177,38 @@ class GeminiRoute:
             prompt = latest if latest and len(latest) <= 24000 else None
         options = {k: opts[k] for k in ('system_instruction','temperature','max_output_tokens',
                     'response_mime_type') if opts.get(k) is not None}
+        # A quota rejection often affects a whole model family. Try the proven
+        # lightweight reserve once, without delaying the 503/timeout route.
+        pool = flash_candidates(getattr(self.bot, 'FREE_FLASH_MODELS', ()))
+        early = None
+        quota = ((model, kind) in self.quota_limited and
+                 self.cooldown.get((model, kind), 0) > time.monotonic())
+        if prompt and quota:
+            early = next((name for name in pool if 'lite' in name and
+                          self.cooldown.get((name, kind), 0) <= time.monotonic()), None)
+            if early:
+                try:
+                    reply = await self._free(early, contents, opts, 4, check, kind)
+                except Exception as error:
+                    last_error = error
+                else:
+                    self.preferred_flash[kind] = early
+                    return RoutedReply(reply, early)
+
+        paid_prompt = compact_history(contents, prompt) if not structured else prompt
         paid_key = 'paid-hydrogen', kind
-        if prompt and self.cooldown.get(paid_key, 0) <= time.monotonic():
+        if paid_prompt and not passive_turn.get() and self.cooldown.get(paid_key, 0) <= time.monotonic():
             started = time.monotonic()
             try:
                 reply = check(await asyncio.wait_for(generate_paid(
-                    self.bot, HYDROGEN, prompt, options, 'text-fallback'), 10))
+                    self.bot, HYDROGEN, paid_prompt, options, 'text-fallback'), 10))
             except Exception as error:
                 self._record(paid_key, started, error)
             else:
                 self._record(paid_key, started)
                 return RoutedReply(reply, 'paid-hydrogen')
 
-        pool = flash_candidates(getattr(self.bot, 'FREE_FLASH_MODELS', ()))
-        candidates = sorted(pool, key=lambda n: n != self.preferred_flash.get(kind))
+        candidates = sorted((n for n in pool if n != early), key=lambda n: n != self.preferred_flash.get(kind))
         ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]
         for name in ready[:1 if structured else 2]:
             try:

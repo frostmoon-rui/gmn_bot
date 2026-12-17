@@ -10,7 +10,7 @@ import urllib.error
 from pathlib import Path
 
 from local_settings import setting
-from paid_gemini import reserve_paid_call
+from paid_gemini import reserve_paid_call, meter_key
 
 DECISION = 'gemini-decision-1'
 VOICE = 'gemini-transcribe-1'
@@ -38,8 +38,10 @@ async def invoke(body, cost, timeout):
     limit = min(1000, int(setting('GEMINI_PAID_DAILY_POINTS', 0)))
     if not key or not limit or int(setting('GEMINI_PAID_DAILY_CALL_LIMIT', 4)) <= 0:
         raise RuntimeError('Disabled')
+    meter = meter_key("decision" if body["model"] == DECISION else
+                      "transcribe" if body["model"] == VOICE else "video", body["model"])
     if not await asyncio.to_thread(reserve_paid_call, Path(__file__).with_name('paid_gemini_usage.sqlite3'),
-                                   limit, cost=cost, protect=True):
+                                   limit, cost=cost, protect=True, meter=meter, day=meter[0][:10]):
         raise BudgetError()
     endpoint = 'decisions' if body['model'] == DECISION else 'interactions'
     return await asyncio.to_thread(request_json, endpoint, body, key, timeout)

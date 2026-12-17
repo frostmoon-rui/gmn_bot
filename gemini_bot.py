@@ -1390,6 +1390,8 @@ async def call_gemini_with_history(session_id: str, prompt_text: str, is_random:
         histories = (chat_histories, gpt_chat_histories, claude_chat_histories, deepseek_chat_histories)
         snapshots = [copy.deepcopy(history.get(session_id, [])) for history in histories]
         rollback = False
+        from gemini_route import passive_turn
+        guard = passive_turn.set(is_random)
         try:
             return await asyncio.wait_for(_call_model_with_history(session_id, prompt_text, is_random, image_parts), 110)
         except (asyncio.CancelledError, asyncio.TimeoutError) as error:
@@ -1399,6 +1401,7 @@ async def call_gemini_with_history(session_id: str, prompt_text: str, is_random:
             print('[Conversation timeout]:', session_id)
             return 'This reply timed out. Please try again later.'
         finally:
+            passive_turn.reset(guard)
             if transient or rollback:
                 for history, snapshot in zip(histories, snapshots):
                     history[session_id] = snapshot

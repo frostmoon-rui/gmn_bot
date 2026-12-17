@@ -24,7 +24,12 @@ def text_points(model, inputs, outputs):
     return max(.01, math.ceil((inputs + 5 * outputs) * 99 * factor / 1000) / 100)
 
 
-def settle_text(path, day, reserved, model, usage, vision=False):
+def meter_key(purpose, model):
+    hour = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H")
+    return hour, purpose, model
+
+
+def settle_text(path, day, reserved, model, usage, vision=False, meter=None):
     inputs = getattr(usage, 'prompt_token_count', None)
     total = getattr(usage, 'total_token_count', None)
     if type(inputs) is not int or type(total) is not int or not 0 <= inputs <= total or total == 0:
@@ -33,6 +38,11 @@ def settle_text(path, day, reserved, model, usage, vision=False):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
                    (actual - reserved, day))
+        if meter:
+            db.execute("""UPDATE hourly_usage SET settled=settled+1,
+                       input_tokens=input_tokens+?, output_tokens=output_tokens+?,
+                       points=ROUND(points+?,2) WHERE hour=? AND purpose=? AND model=?""",
+                       (inputs, total-inputs, actual-reserved, *meter))
         if vision:
             db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
                        (actual - reserved, day + "/vision"))
@@ -68,7 +78,7 @@ def needs_deep_review(payload):
         return False
 
 
-def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, vision=False, protect=False):
+def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, vision=False, protect=False, meter=None):
     """Count attempts before sending, even when an upstream response later fails."""
     if (not all(type(x) in (int, float) and math.isfinite(x) for x in (limit, cost, leave))
             or limit <= 0 or leave < 0 or cost < 0.01):
@@ -98,6 +108,14 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, v
             if connection.execute('SELECT 1 FROM daily_calls WHERE day=?', (marker,)).fetchone():
                 return False
             connection.execute('INSERT INTO daily_calls VALUES (?,0)', (marker,))
+        if meter:
+            connection.execute('''CREATE TABLE IF NOT EXISTS hourly_usage(
+                hour TEXT, purpose TEXT, model TEXT, attempts INTEGER, points REAL,
+                settled INTEGER DEFAULT 0, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+                PRIMARY KEY(hour,purpose,model))''')
+            connection.execute('''INSERT INTO hourly_usage(hour,purpose,model,attempts,points)
+                VALUES (?,?,?,1,?) ON CONFLICT(hour,purpose,model) DO UPDATE SET
+                attempts=attempts+1, points=ROUND(points+excluded.points,2)''', (*meter, cost))
         connection.execute('INSERT INTO daily_calls(day,calls) VALUES (?,?) '
                            'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, round(count + cost, 2)))
         return True
@@ -123,7 +141,11 @@ async def generate_paid(bot, model, prompt, config, purpose):
             raise ValueError('Unsupported drawing size or count')
     if points > 0 and limit > 0:
         limit = min(points, 1000)
-        kwargs['day'] = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+        label = purpose
+        if purpose == 'text-fallback':
+            label = 'structured' if config.get('response_mime_type') == 'application/json' else 'chat'
+        kwargs['meter'] = meter_key(label, model)
+        kwargs['day'] = kwargs['meter'][0][:10]
         if purpose == 'vision':
             if (not isinstance(prompt, list) or not 2 <= len(prompt) <= 10
                     or not isinstance(prompt[-1], str) or len(prompt[-1]) > 4200):
@@ -169,7 +191,7 @@ async def generate_paid(bot, model, prompt, config, purpose):
     if points > 0 and model != PAID_DRAWING_MODEL:
         try:
             await asyncio.to_thread(settle_text, usage, kwargs['day'], kwargs['cost'], model,
-                                    getattr(response, 'usage_metadata', None), purpose == 'vision')
+                                    getattr(response, 'usage_metadata', None), purpose == 'vision', kwargs['meter'])
         except sqlite3.Error:
             print('[Paid Gemini] Settlement unavailable, retaining reservation')
     return response
