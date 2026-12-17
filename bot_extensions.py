@@ -794,15 +794,7 @@ class Extensions:
                 else:
                     result = await self.python_search(query, mode, topic)
             except Exception as error:
-                if model != RESEARCH_MODE:
-                    advice = meal_advice(original or query)
-                    if advice:
-                        self.remember_sources(kind, group, user, [])
-                        await self.send(ws, kind, group, user, advice)
-                        self.remember_model_turn(feature, kind, group, user, original or query, advice)
-                        return
-                    raise
-                print('[Pro research fallback]:', type(error).__name__, '; continuing with MiMo 2.6 Pro')
+                print("[Search unavailable]", type(error).__name__)
                 result = {'pages': [], 'warnings': []}
             pages = result.get('pages', [])
             for warning in ([] if model == RESEARCH_MODE else result.get('warnings', [])):
@@ -822,13 +814,15 @@ class Extensions:
                 self.remember_model_turn(feature, kind, group, user, original or query, report)
                 return
             from search_worker import has_domain, is_recent_query
-            if not pages or ((mode == "latest" or is_recent_query(query)) and
-                             all(has_domain(p.get("url", ""), "wikipedia.org") for p in pages)):
-                advice = meal_advice(original or query)
-                if advice:
-                    self.remember_sources(kind, group, user, [])
-                    await self.send(ws, kind, group, user, advice)
-                    self.remember_model_turn(feature, kind, group, user, original or query, advice)
+            stale = pages and (mode == "latest" or is_recent_query(query)) and all(
+                has_domain(page.get("url", ""), "wikipedia.org") for page in pages)
+            if not pages or stale:
+                self.remember_sources(kind, group, user, [])
+                from search_recovery import recover
+                answer = await recover(self.b, original or query, mode)
+                if answer:
+                    await self.send(ws, kind, group, user, answer)
+                    self.remember_model_turn(feature, kind, group, user, original or query, answer)
                     return
             if not pages:
                 states = {row.get('state') for row in result.get('search_diagnostics', [])}
@@ -837,7 +831,7 @@ class Extensions:
                           if unavailable else 'The retrieved results did not contain enough relevant evidence, meow. I will not guess.')
                 await self.send(ws, kind, group, user, notice)
                 return
-            if (mode == 'latest' or is_recent_query(query)) and all(has_domain(p.get('url', ''), 'wikipedia.org') for p in pages):
+            if stale:
                 await self.send(ws, kind, group, user,
                     'Only encyclopedia background was found; the latest official information has not been verified, so I cannot confirm the current situation.')
                 return
@@ -1210,16 +1204,3 @@ class Extensions:
             except Exception as error:
                 print('[Independent earthquake check failed]:', type(error).__name__)
             await asyncio.sleep(20)
-
-
-def meal_advice(text):
-    """Offer a selection strategy without inventing a live menu or price."""
-    if not re.search(r"\b(?:meal|combo|burger|kfc|lunch|dinner)\b", text, re.I):
-        return ""
-    if not re.search(r"recommend|suggest|filling|budget|value|what to (?:eat|order)", text, re.I):
-        return ""
-    if re.search(r"allerg|diabet|medical|pregnan|vegan|vegetarian", text, re.I):
-        return ""
-    return ("I couldn't verify today's menu. For a filling meal I'd start with a burger or rice bowl, "
-            "then add a protein side before spending on drinks. Compare the pickup and delivery totals "
-            "after fees. Send a menu screenshot and I can pick a combination within your budget.")

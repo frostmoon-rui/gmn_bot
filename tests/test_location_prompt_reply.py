@@ -42,9 +42,3 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(cached_prompt(cache, raw, event, 7, 55))
         self.assertFalse(cached_prompt(cache, raw, event, 8, 55))
         self.assertFalse(cached_prompt(cache, raw, dict(event, group_id=4), 7, 55))
-
-    def test_advice_is_scoped(self):
-        from bot_extensions import meal_advice
-        self.assertTrue(meal_advice("Recommend a filling combo"))
-        self.assertFalse(meal_advice("Latest KFC menu prices"))
-        self.assertFalse(meal_advice("Recommend a meal for allergies"))
