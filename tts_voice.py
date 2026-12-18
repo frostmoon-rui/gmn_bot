@@ -81,10 +81,16 @@ def reserve_voice(kind, target, text, request="", *, outreach=False, mood=None):
     return True
 
 
-async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=None):
+def requested_voice(request):
+    text = (request or "").strip()
+    return bool(not re.search(_QUIET, text, re.I) and re.match(
+        r"^(?:(?:please )?(?:reply by voice|send (?:me )?a voice message|answer by voice)\b)", text, re.I))
+
+
+async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=None, explicit=False):
     """Return None for text fallback, or a receipt list after a voice attempt."""
     text = " ".join(reply.replace("[SPLIT]", " ").split())
-    if not reserve_voice(kind, target, text, request, mood=mood):
+    if not reserve_voice(kind, target, text, request, mood=mood, outreach=explicit):
         return None
     try:
         path, _ = await asyncio.wait_for(synthesize_voice(text, mood=mood) if mood else synthesize_voice(text), timeout=5)

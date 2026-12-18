@@ -2779,6 +2779,7 @@ async def handle_message_event(ws, data):
     if not restrained and not is_random_chime and not brief_reply and not image_requested and emoji_probability > 0 and stolen_emojis and random.random() < emoji_probability:
         emoji_bonus = await build_stolen_emoji_cq()
 
+    voice_text = reply_clean
     if emoji_bonus:
         # Send the sticker as a separate message bubble.
         reply_clean += f"[SPLIT]{emoji_bonus}"
@@ -2796,9 +2797,9 @@ async def handle_message_event(ws, data):
     voice_receipts = None
     if (not restrained and autonomy_plan is not None and not is_random_chime and not has_explicit_notebook
             and msg_type == "private"):
-        from tts_voice import emotional_reply
+        from tts_voice import emotional_reply, requested_voice
         voice_receipts = await emotional_reply(ws, msg_type, group_id if msg_type == "group" else user_id,
-                                               reply_clean, cleaned_msg)
+                                               voice_text, cleaned_msg, explicit=requested_voice(cleaned_msg))
         if voice_receipts is not None:
             pacing = None
     timing = {'pacing': pacing} if pacing is not None else {}
@@ -2830,12 +2831,13 @@ async def handle_message_event(ws, data):
                     and getattr(autonomy_plan, "warmth", None) is not None
                     and autonomy.learning_allowed(data, learner)):
                 from group_expression import tone
-                spoken = " ".join(reply_clean.replace("[SPLIT]", " ").split())
+                spoken = " ".join(voice_text.replace("[SPLIT]", " ").split())
                 mood = await tone(data, learner, autonomy_plan, spoken, cleaned_msg, is_random_chime)
-                if mood in ("heated", "joy", "surprise") and current():
+                if mood in ("heated", "joy", "surprise", "requested") and current():
                     from tts_voice import emotional_reply
                     result = await emotional_reply(ws, "group", group_id, spoken, cleaned_msg,
-                                                   mood=mood, valid=current)
+                                                   mood=None if mood == "requested" else mood, valid=current,
+                                                   explicit=mood == "requested")
                     if result is not None:
                         from attention_learning import message_id
                         return [message_id(r) if isinstance(r, dict) else r for r in result]
@@ -3003,7 +3005,12 @@ async def main():
                 config=gemini_content_config(system_instruction=instruction, temperature=0.1,
                                              max_output_tokens=1024, response_mime_type='application/json'))
             return visible_response_text(result)
-        return await review_with_backup(AVAILABLE_CHAT_MODELS, attempt)
+        result = await review_with_backup([*AVAILABLE_CHAT_MODELS, *AVAILABLE_ORGANIZER_MODELS], attempt)
+        if not result:
+            print("[Review] No valid model response, using local signals only")
+        elif '"desire"' in instruction:
+            print("[Review] Proposed improvement:", isinstance(json.loads(result).get("desire"), dict))
+        return result
 
     global autonomy_bridge
     autonomy_bridge = await AutonomyBridge.open(

@@ -36,6 +36,9 @@ async def tone(event, learner, plan, reply, request, passive):
         level = learner.attention.resistance(event) if learner else 0
         if level >= 2:
             return None
+        from tts_voice import requested_voice
+        if not passive and requested_voice(request):
+            return "requested"
         scores = await assess(reply, criteria=_TONE)
         if not scores:
             return None if passive or level else emotion(reply)

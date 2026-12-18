@@ -11,7 +11,10 @@ from local_settings import setting
 PAID_DRAWING_MODEL = 'gemini-nano-banana-3'
 IMAGE_COSTS = {'1K': 25, '2K': 36}
 IMAGE_POINTS = IMAGE_COSTS['1K']
-MONTH_POINTS = 3000
+# Conservative effective conversion, independent of the provider spending cap.
+MONTH_USD = 5
+BUDGET_POINTS_PER_USD = 450
+MONTH_POINTS = MONTH_USD * BUDGET_POINTS_PER_USD
 
 
 class PaidBudgetExhausted(RuntimeError):

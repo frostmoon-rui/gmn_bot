@@ -75,6 +75,18 @@ async def trigger_from_event(runtime, account, launcher=None, notice=None, codex
     await _launch(runtime, account, "--on-idea", launcher, notice, codex)
 
 
+def resolve_codex(configured_path):
+    import shutil
+    if configured_path and Path(configured_path).is_file():
+        return str(configured_path)
+    found = shutil.which("codex.exe" if os.name == "nt" else "codex")
+    if found and Path(found).is_absolute() and Path(found).is_file():
+        if configured_path:
+            LOG.warning("Configured Codex path expired, using installed CLI")
+        return found
+    return None
+
+
 async def _launch(runtime, account, mode, launcher, notice, codex):
     if not account or os.name != "nt":
         return
@@ -93,13 +105,16 @@ async def _launch(runtime, account, mode, launcher, notice, codex):
            if key.upper() in {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
                               "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
                               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}}
+    codex = resolve_codex(codex)
     if codex:
         env["AUTO_EVOLUTION_CODEX_EXE"] = str(codex)
     try:
         child = await asyncio.create_subprocess_exec(
             *args, cwd=str(launcher.parent.parent), env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        await child.wait()
+        status = await child.wait()
+        if status:
+            LOG.warning("Autonomy runner %s exited with code %s", mode, status)
     except OSError as error:
         LOG.warning("Autonomy runner could not start (%s)", type(error).__name__)
 

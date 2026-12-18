@@ -11,6 +11,15 @@ def report(path, day):
         db.execute("BEGIN")
         total = db.execute("SELECT calls FROM daily_calls WHERE day=?", (day,)).fetchone()
         total = total[0] if total else 0
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        try:
+            from paid_gemini import MONTH_POINTS, BUDGET_POINTS_PER_USD
+        finally:
+            sys.path.pop(0)
+        spent = db.execute("SELECT COALESCE(SUM(calls),0) FROM daily_calls WHERE day LIKE ?", (day[:7]+"-%",)).fetchone()[0]
+        print(f"{day[:7]} local estimate: {spent:.2f}/{MONTH_POINTS} points, "
+              f"USD {spent/BUDGET_POINTS_PER_USD:.2f} used, {max(0,MONTH_POINTS-spent)/BUDGET_POINTS_PER_USD:.2f} remaining")
         rows = []
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hourly_usage'").fetchone():
             rows = db.execute("""SELECT hour,purpose,model,attempts,points,settled,input_tokens,output_tokens

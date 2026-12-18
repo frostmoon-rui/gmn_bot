@@ -9,8 +9,10 @@ class Points(unittest.TestCase):
     def test_month_rollover(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'db'
-            for day in range(1,31):
+            for day in range(1,23):
                 self.assertTrue(reserve_paid_call(path,100,cost=100,day=f'2026-12-{day:02d}'))
+            self.assertFalse(reserve_paid_call(path,100,cost=50.01,day='2026-12-23'))
+            self.assertTrue(reserve_paid_call(path,100,cost=50,day='2026-12-23'))
             self.assertFalse(reserve_paid_call(path,100,day='2026-12-31'))
             self.assertTrue(reserve_paid_call(path,100,day='2027-01-01'))
 
