@@ -15,6 +15,16 @@ MIN_SCORE = 2.0
 LOG = logging.getLogger(__name__)
 
 
+def development_due(previous, score):
+    """Trigger on new qualifying evidence, then only on doubling bands."""
+    if score < MIN_SCORE or score <= previous:
+        return False
+    threshold = MIN_SCORE
+    while threshold <= previous:
+        threshold *= 2
+    return score >= threshold
+
+
 def enabled(value):
     return str(value).strip().lower() in {"true", "1", "yes", "on"}
 

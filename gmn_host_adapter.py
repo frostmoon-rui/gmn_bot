@@ -73,6 +73,10 @@ class AutonomyBridge:
                     for key, provider in bindings(options.get("review_caller"), draw).items():
                         options.setdefault(key, provider)
             runtime = await ActiveLearningRuntime.open(database, model, **options)
+            # The background review has its own deadline, independent of live chat.
+            router = getattr(runtime.social, "review_router", None)
+            if router is not None and hasattr(router, "timeout"):
+                router.timeout = 60
             if hasattr(runtime.social, "passive_decider"):
                 from gemini_special import allow_chime
                 runtime.social.passive_decider = allow_chime
@@ -218,8 +222,8 @@ class AutonomyBridge:
         ranked = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
         scores = {idea['key']: idea['score'] for idea in ranked}
         previous = self.desire_scores[account]
-        from auto_evolution import MIN_SCORE
-        if on_rank_change is not None and any(score >= MIN_SCORE and score > previous.get(key, 0)
+        from auto_evolution import development_due
+        if on_rank_change is not None and any(development_due(previous.get(key, 0), score)
                                               for key, score in scores.items()):
             if on_rank_change(account) is False:
                 # Keep the unaccepted score edge while the single runner is busy.

@@ -26,3 +26,8 @@ class Dispatch(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await group_expression.tone(event, None, None, "Sure", ask, False), "requested")
             self.assertIsNone(await group_expression.tone(event, None, None, "Sure", ask, True))
             self.assertIsNone(await group_expression.tone(event, None, None, "[CQ:image]", ask, False))
+
+    def test_evidence_bands(self):
+        for before, after, expected in [(0, .3, False), (.3, 2, True), (2, 2, False),
+                                        (2, 2.5, False), (3, 4, True), (5, 4, False)]:
+            self.assertEqual(auto_evolution.development_due(before, after), expected)
