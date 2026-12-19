@@ -59,4 +59,4 @@ class BackoffTests(unittest.IsolatedAsyncioTestCase):
             await generate_research(bot,'initial',purpose='research-plan')
             await generate_research(bot,'followup',purpose='research-plan')
         self.assertEqual([call.kwargs['model'] for call in generate.call_args_list],
-                         ['gemini-4-neon','gemini-4-hydrogen','gemini-4-hydrogen'])
+                         ['gemini-4-neon','gemini-helium','gemini-helium'])

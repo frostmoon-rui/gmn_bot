@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
-from gemini_route import GeminiRoute, HYDROGEN, compact_history, passive_turn
+from gemini_route import GeminiRoute, HELIUM, HYDROGEN, compact_history, passive_turn
 from paid_gemini import reserve_paid_call, settle_text
 
 
@@ -38,12 +38,12 @@ class Usage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(compact_history(turns, "x"*4100), "user: ask\nmodel: reply\nuser: continue")
 
     async def test_quota_uses_free_lite_first(self):
-        call = AsyncMock(side_effect=[Quota(), NS(text="free"), NS(text="again")])
+        call = AsyncMock(side_effect=[Quota(), Quota(), NS(text="free"), NS(text="again")])
         route = GeminiRoute(NS(aio=NS(models=NS(generate_content=call))),
                             NS(FREE_FLASH_MODELS=("gemini-3.5-flash-lite",)))
         with patch("paid_gemini.generate_paid") as paid:
             for _ in range(2):
-                result = await route.generate_content(model=HYDROGEN, contents="hello")
+                result = await route.generate_content(model=HELIUM, contents="hello")
                 self.assertEqual(result.provider, "gemini-3.5-flash-lite")
             paid.assert_not_awaited()
 

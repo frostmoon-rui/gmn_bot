@@ -7,8 +7,10 @@ from collections import Counter, OrderedDict
 from model_catalogs import FLASH_RESERVE, flash_candidates
 from types import SimpleNamespace
 
+HELIUM = 'gemini-helium'
 HYDROGEN = 'gemini-4-hydrogen'
 NEON = 'gemini-4-neon'
+CHAT_PRIMARY_ORDER = (HELIUM, HYDROGEN)
 
 
 _failures = OrderedDict()
@@ -111,8 +113,8 @@ class GeminiRoute:
             delay = 600
         elif str(code) in ('500', '502', '503', '504') or isinstance(error, TimeoutError):
             self.failures[key] += 1
-            # Give Hydrogen another chance on the next turn after an isolated outage.
-            if name == HYDROGEN and self.failures[key] == 1:
+            # Give Helium/Hydrogen another chance on the next turn after an isolated outage.
+            if name in CHAT_PRIMARY_ORDER and self.failures[key] == 1:
                 return
             delay = min(30, 5 * self.failures[key])
         else:
@@ -126,7 +128,7 @@ class GeminiRoute:
         http = dict(http) if isinstance(http, dict) else vars(http).copy()
         http['retry_options'] = {'attempts': 1}
         config['http_options'] = http
-        if (name == HYDROGEN and kind == 'chat' and not config.get('thinking_config')
+        if (name in CHAT_PRIMARY_ORDER and kind == 'chat' and not config.get('thinking_config')
                 and (config.get('max_output_tokens') or 0) <= 2048):
             config['thinking_config'] = {'thinking_level': 'LOW'}
         started = time.monotonic()
@@ -141,8 +143,8 @@ class GeminiRoute:
         return reply
 
     async def generate_content(self, *, model, contents, config=None):
-        from paid_gemini import generate_paid
-        if model not in (HYDROGEN, NEON):
+        from paid_gemini import PaidBudgetExhausted, generate_paid
+        if model not in (HELIUM, HYDROGEN, NEON):
             raise ValueError('Model outside Gemini 4 policy')
         opts = config if isinstance(config, dict) else vars(config) if config else {}
         structured = opts.get('response_mime_type') == 'application/json'
@@ -166,11 +168,16 @@ class GeminiRoute:
         if opts.get('response_modalities'):
             return await self._free(model, contents, opts, 7, check, 'generation')
         last_error = None
-        if self.cooldown.get((model, kind), 0) <= time.monotonic():
-            try:
-                return await self._free(model, contents, opts, 5 if structured else 10, check, kind)
-            except Exception as error:
-                last_error = error
+        free_order = CHAT_PRIMARY_ORDER if model in CHAT_PRIMARY_ORDER else (model,)
+        free_timeout = 4 if structured else 8
+        for candidate in free_order:
+            if self.cooldown.get((candidate, kind), 0) <= time.monotonic():
+                try:
+                    reply = await self._free(candidate, contents, opts, free_timeout, check, kind)
+                except Exception as error:
+                    last_error = error
+                else:
+                    return reply if candidate == model else RoutedReply(reply, candidate)
 
         if prompt and len(prompt) > 24000:
             latest = text_prompt(contents[-1:]) if isinstance(contents, (tuple, list)) else prompt
@@ -181,8 +188,9 @@ class GeminiRoute:
         # lightweight reserve once, without delaying the 503/timeout route.
         pool = flash_candidates(getattr(self.bot, 'FREE_FLASH_MODELS', ()))
         early = None
-        quota = ((model, kind) in self.quota_limited and
-                 self.cooldown.get((model, kind), 0) > time.monotonic())
+        quota = all((name, kind) in self.quota_limited and
+                    self.cooldown.get((name, kind), 0) > time.monotonic()
+                    for name in free_order)
         if prompt and quota:
             early = next((name for name in pool if 'lite' in name and
                           self.cooldown.get((name, kind), 0) <= time.monotonic()), None)
@@ -196,17 +204,24 @@ class GeminiRoute:
                     return RoutedReply(reply, early)
 
         paid_prompt = compact_history(contents, prompt) if not structured else prompt
-        paid_key = 'paid-hydrogen', kind
-        if paid_prompt and not passive_turn.get() and self.cooldown.get(paid_key, 0) <= time.monotonic():
-            started = time.monotonic()
-            try:
-                reply = check(await asyncio.wait_for(generate_paid(
-                    self.bot, HYDROGEN, paid_prompt, options, 'text-fallback'), 10))
-            except Exception as error:
-                self._record(paid_key, started, error)
-            else:
-                self._record(paid_key, started)
-                return RoutedReply(reply, 'paid-hydrogen')
+        if paid_prompt and not passive_turn.get():
+            for paid_model, paid_label in ((HELIUM, 'paid-helium'), (HYDROGEN, 'paid-hydrogen')):
+                paid_key = paid_label, kind
+                if self.cooldown.get(paid_key, 0) > time.monotonic():
+                    continue
+                started = time.monotonic()
+                try:
+                    reply = check(await asyncio.wait_for(generate_paid(
+                        self.bot, paid_model, paid_prompt, options, 'text-fallback'), 10))
+                except PaidBudgetExhausted as error:
+                    self._record(paid_key, started, error)
+                    break
+                except Exception as error:
+                    self._record(paid_key, started, error)
+                    last_error = error
+                else:
+                    self._record(paid_key, started)
+                    return RoutedReply(reply, paid_label)
 
         candidates = sorted((n for n in pool if n != early), key=lambda n: n != self.preferred_flash.get(kind))
         ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]

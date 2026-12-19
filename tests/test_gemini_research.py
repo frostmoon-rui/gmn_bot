@@ -54,7 +54,7 @@ class RankingTests(unittest.TestCase):
         with patch('model_catalogs.discover', return_value=['gemini-4-argon', 'gemini-3.1-pro-preview', 'gemini-3.8-flash']):
             namespace['init_chat_models']()
         self.assertEqual(namespace['AVAILABLE_RESEARCH_MODELS'], ['gemini-4-neon'])
-        self.assertEqual(namespace['AVAILABLE_CHAT_MODELS'], ['gemini-4-hydrogen'])
+        self.assertEqual(namespace['AVAILABLE_CHAT_MODELS'], ['gemini-helium', 'gemini-4-hydrogen'])
 
 
 class GenerationTests(unittest.IsolatedAsyncioTestCase):
@@ -90,7 +90,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await generate_research(bot, 'Question', purpose='research-plan'), 'Pro answer')
         self.assertEqual(before, research_model_queue(bot))
         self.assertEqual([call.kwargs['model'] for call in bot.client.aio.models.generate_content.call_args_list],
-                         ['gemini-4-neon', 'gemini-4-hydrogen'])
+                         ['gemini-4-neon', 'gemini-helium'])
 
     async def test_planner_ignores_legacy_candidates(self):
         bot = self.bot([TimeoutError(), SimpleNamespace(text='Plan')])
@@ -98,7 +98,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await generate_research(bot, 'Question', purpose='research-plan'), 'Plan')
         calls = bot.client.aio.models.generate_content.call_args_list
         self.assertEqual([call.kwargs['model'] for call in calls],
-                         ['gemini-4-neon', 'gemini-4-hydrogen'])
+                         ['gemini-4-neon', 'gemini-helium'])
         self.assertTrue(all(call.kwargs['config']['http_options']['timeout'] == 20000 for call in calls))
 
     async def test_empty_and_timeout_answers_try_next_candidate_once(self):

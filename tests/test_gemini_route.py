@@ -3,8 +3,8 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 from tempfile import TemporaryDirectory
 from pathlib import Path
-from gemini_route import GeminiRoute, HYDROGEN, NEON
-from paid_gemini import reserve_paid_call
+from gemini_route import GeminiRoute, HELIUM, HYDROGEN, NEON
+from paid_gemini import PaidBudgetExhausted, reserve_paid_call
 
 
 class Routing(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +24,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         with patch('paid_gemini.generate_paid', AsyncMock(return_value=result)) as paid:
             reply = await route.generate_content(model=NEON, contents=['x' * 25000, current])
         self.assertEqual(paid.call_args.args[2], current)
-        self.assertEqual(reply.provider, 'paid-hydrogen')
+        self.assertEqual(reply.provider, 'paid-helium')
         self.assertEqual(reply.text, result.text)
         self.assertIs(reply.candidates, result.candidates)
 
@@ -41,8 +41,19 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             reply = await route.generate_content(model=NEON, contents='question')
             self.assertEqual(reply.text, 'ok')
             self.assertEqual(reply.provider, 'mimo')
-            self.assertEqual(paid.call_args.args[1], HYDROGEN)
+            self.assertEqual([c.args[1] for c in paid.await_args_list], [HELIUM, HYDROGEN])
             bot.call_mimo_direct_question.assert_awaited_once()
+
+    async def test_chat_priority_free_helium_free_hydrogen_paid_helium_paid_hydrogen(self):
+        primary = AsyncMock(side_effect=[Busy(), Busy()])
+        bot = NS(call_mimo_direct_question=AsyncMock(return_value='mimo'))
+        route = GeminiRoute(NS(aio=NS(models=NS(generate_content=primary))), bot)
+        with patch('paid_gemini.generate_paid', AsyncMock(side_effect=[TimeoutError(), NS(text='paid-h')])) as paid:
+            reply = await route.generate_content(model=HELIUM, contents='hi')
+        self.assertEqual([c.kwargs['model'] for c in primary.await_args_list], [HELIUM, HYDROGEN])
+        self.assertEqual([c.args[1] for c in paid.await_args_list], [HELIUM, HYDROGEN])
+        self.assertEqual(reply.provider, 'paid-hydrogen')
+        self.assertEqual(reply.text, 'paid-h')
 
     def test_weather_claim_is_cross_group_and_retryable(self):
         from time_interactions import claim_weather, release_weather
@@ -93,54 +104,54 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         return GeminiRoute(NS(aio=NS(models=NS(generate_content=self.raw))), self.bot)
 
     async def test_503_paid_exhausted_flash_then_hydrogen_recovers(self):
-        route = self.route(Busy(), NS(text='reserve'), NS(text='back'))
+        route = self.route(Busy(), Busy(), NS(text='reserve'), NS(text='back'))
         config = {'http_options': {'timeout': 15000}}
-        with patch('paid_gemini.generate_paid', side_effect=RuntimeError('budget')) as paid:
-            fallback = await route.generate_content(model=HYDROGEN, contents='question', config=config)
+        with patch('paid_gemini.generate_paid', side_effect=PaidBudgetExhausted('budget')) as paid:
+            fallback = await route.generate_content(model=HELIUM, contents='question', config=config)
             self.assertEqual(fallback.provider, 'gemini-3.6-flash')
-            result = await route.generate_content(model=HYDROGEN, contents='next')
+            result = await route.generate_content(model=HELIUM, contents='next')
             self.assertEqual(result.text, 'back')
             paid.assert_awaited_once()
         self.assertEqual([c.kwargs['model'] for c in self.raw.await_args_list],
-                         [HYDROGEN, 'gemini-3.6-flash', HYDROGEN])
+                         [HELIUM, HYDROGEN, 'gemini-3.6-flash', HELIUM])
         self.assertEqual(config, {'http_options': {'timeout': 15000}})
         self.assertEqual(self.raw.await_args_list[0].kwargs['config']['http_options']['retry_options']['attempts'], 1)
         self.bot.call_mimo_direct_question.assert_not_called()
 
     async def test_paid_timeout_flash_validation_and_mimo(self):
-        route = self.route(TimeoutError(), NS(text='bad json'))
+        route = self.route(TimeoutError(), TimeoutError(), NS(text='bad json'))
         self.bot.call_mimo_direct_question.return_value = '{"ok":true}'
         with patch('paid_gemini.generate_paid', side_effect=TimeoutError()):
-            result = await route.generate_content(model=HYDROGEN, contents='test',
+            result = await route.generate_content(model=HELIUM, contents='test',
                                                   config={'response_mime_type':'application/json'})
         self.assertEqual(result.provider, 'mimo')
 
     async def test_media_keeps_bytes_without_paid_text_request(self):
         payload = [NS(inline_data=b'photo'), 'caption']
-        route = self.route(Busy(), NS(text='caption'))
+        route = self.route(Busy(), Busy(), NS(text='caption'))
         with patch('paid_gemini.generate_paid') as paid:
-            result = await route.generate_content(model=HYDROGEN, contents=payload)
+            result = await route.generate_content(model=HELIUM, contents=payload)
         self.assertEqual(result.text, 'caption')
         self.assertIs(self.raw.await_args.kwargs['contents'], payload)
         paid.assert_not_called()
 
     async def test_short_backoff_and_recovery_no_replay(self):
-        route = self.route(Busy(), TimeoutError(), NS(text='back'))
+        route = self.route(Busy(), Busy(), TimeoutError(), TimeoutError(), NS(text='back'))
         with patch('paid_gemini.generate_paid', return_value=NS(text='ok')), patch('gemini_route.time', NS(monotonic=lambda: 1)):
             for _ in range(3):
-                await route.generate_content(model=HYDROGEN, contents='test')
-        self.assertEqual(self.raw.await_count, 2)
+                await route.generate_content(model=HELIUM, contents='test')
+        self.assertEqual(self.raw.await_count, 4)
         with patch('gemini_route.time', NS(monotonic=lambda: 12)):
-            self.assertEqual((await route.generate_content(model=HYDROGEN, contents='next')).text, 'back')
+            self.assertEqual((await route.generate_content(model=HELIUM, contents='next')).text, 'back')
 
     async def test_block_and_cancellation_do_not_retry(self):
         blocked = NS(text='', candidates=[NS(finish_reason='SAFETY')])
         import asyncio
         route = self.route(blocked, asyncio.CancelledError())
         with patch('paid_gemini.generate_paid') as paid:
-            self.assertIs(await route.generate_content(model=HYDROGEN, contents='test'), blocked)
+            self.assertIs(await route.generate_content(model=HELIUM, contents='test'), blocked)
             with self.assertRaises(asyncio.CancelledError):
-                await route.generate_content(model=HYDROGEN, contents='test')
+                await route.generate_content(model=HELIUM, contents='test')
             paid.assert_not_called()
 
     async def test_research_reserve_uses_primary_key(self):
@@ -149,17 +160,17 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         self.bot.client = route
         self.bot.RESEARCH_PAID_ENABLED = True
         self.bot.gemini_content_config = lambda **kwargs: kwargs
-        with patch('paid_gemini.generate_paid', side_effect=RuntimeError('budget')) as paid:
+        with patch('paid_gemini.generate_paid', side_effect=PaidBudgetExhausted('budget')) as paid:
             self.assertEqual(await generate_research(self.bot, 'test', purpose='research-plan'), 'plan')
             paid.assert_awaited_once()
         self.assertEqual(self.raw.await_args.kwargs['model'], 'gemini-3.6-flash')
 
     async def test_second_flash_candidate_remembered_only_as_reserve(self):
-        route = self.route(Busy(), Busy(), NS(text='ok'), Busy(), NS(text='again'))
-        with patch('paid_gemini.generate_paid', side_effect=RuntimeError('budget')):
+        route = self.route(Busy(), Busy(), Busy(), NS(text='ok'), Busy(), Busy(), NS(text='again'))
+        with patch('paid_gemini.generate_paid', side_effect=PaidBudgetExhausted('budget')):
             for _ in range(2):
-                result = await route.generate_content(model=HYDROGEN, contents='test')
+                result = await route.generate_content(model=HELIUM, contents='test')
                 self.assertEqual(result.provider, 'gemini-3.5-flash-lite')
         self.assertEqual([c.kwargs['model'] for c in self.raw.await_args_list],
-                         [HYDROGEN, 'gemini-3.6-flash', 'gemini-3.5-flash-lite',
-                          HYDROGEN, 'gemini-3.5-flash-lite'])
+                         [HELIUM, HYDROGEN, 'gemini-3.6-flash', 'gemini-3.5-flash-lite',
+                          HELIUM, HYDROGEN, 'gemini-3.5-flash-lite'])

@@ -28,10 +28,10 @@ def flash_candidates(names):
     return tuple(dict.fromkeys(n for n in names if n in FLASH_RESERVE and n not in GEMINI_RETIRED))
 
 
-GEMINI_CHAT_DEFAULTS = ('gemini-4-hydrogen',)
+GEMINI_CHAT_DEFAULTS = ('gemini-helium', 'gemini-4-hydrogen')
 GEMINI_ORGANIZER_DEFAULTS = ('gemini-4-neon',)
 GEMINI_PLANNER_FALLBACKS = ()
-GEMINI_LIGHT_DEFAULT = 'gemini-4-hydrogen'
+GEMINI_LIGHT_DEFAULT = 'gemini-helium'
 
 
 def light_gemini_models(models):
@@ -64,7 +64,7 @@ def eligible(provider, item, official=True):
         return None
     if str(item.get('lifecycle', '')).lower() in {'retired', 'shutdown', 'shut_down', 'deleted'}:
         return None
-    patterns = {'gemini': r'^gemini-.*(?:flash|lite|pro|argon|hydrogen|carbon|neon)', 'openai': r'^(?:gpt-|chatgpt|o\d)',
+    patterns = {'gemini': r'^gemini-.*(?:flash|lite|pro|argon|helium|hydrogen|carbon|neon)', 'openai': r'^(?:gpt-|chatgpt|o\d)',
                 'claude': r'^claude-', 'deepseek': r'^deepseek-', 'mimo': r'^mimo-'}
     if not re.search(patterns[provider], name):
         return None

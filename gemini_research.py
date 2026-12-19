@@ -78,7 +78,7 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='neon-answe
                     response = await asyncio.wait_for(getattr(bot.client, 'raw', bot.client).aio.models.generate_content(
                         model=model, contents=prompt, config=bot.gemini_content_config(**config)), timeout=deadline)
                 else:
-                    from paid_gemini import generate_paid
+                    from paid_gemini import PaidBudgetExhausted, generate_paid
                     response = await generate_paid(bot, model, prompt, config, purpose)
                 text = (response.text or '').strip()
                 if not text:
@@ -88,6 +88,9 @@ async def generate_research(bot, prompt, max_tokens=8192, *, purpose='neon-answe
                 return result
             except Exception as error:
                 code = failure_code(error)
+                if tier == 'paid' and type(error).__name__ == 'PaidBudgetExhausted':
+                    failures.append(tier + '/' + model + ':budget-exhausted')
+                    break
                 if code in ('503', 'timeout'):
                     cooldowns[(tier, model)] = time.monotonic() + 10
                 if code == '429':

@@ -22,7 +22,7 @@ async def recover(bot, question, mode):
         return ""
     try:
         response = await asyncio.wait_for(bot.client.aio.models.generate_content(
-            model="gemini-4-hydrogen",
+            model="gemini-helium",
             contents=json.dumps({"request": question, "mode": mode}, ensure_ascii=False),
             config={"system_instruction": INSTRUCTION, "response_mime_type": "application/json",
                     "temperature": 0.2, "max_output_tokens": 512}), timeout=12)

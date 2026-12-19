@@ -2974,7 +2974,10 @@ async def main():
         if not globals().get('GEMINI_API_KEY') or not AVAILABLE_CHAT_MODELS:
             return None
         result = await client.aio.models.generate_content(
-            model="gemini-4-hydrogen" if "gemini-4-hydrogen" in AVAILABLE_CHAT_MODELS else AVAILABLE_CHAT_MODELS[0], contents=payload,
+            model=("gemini-helium" if "gemini-helium" in AVAILABLE_CHAT_MODELS
+                   else "gemini-4-hydrogen" if "gemini-4-hydrogen" in AVAILABLE_CHAT_MODELS
+                   else AVAILABLE_CHAT_MODELS[0]),
+            contents=payload,
             config=gemini_content_config(system_instruction=instruction, temperature=0.6,
                                          max_output_tokens=768))
         return visible_response_text(result)
@@ -3092,6 +3095,21 @@ async def main():
 
     extensions.spawn(background_periodic_monitor(lambda: active_ws))
     extensions.spawn(extensions.earthquake_monitor())
+    if MASTER_QQ:
+        from daily_report import daily_report_loop
+
+        async def send_daily_report(ws, target, text):
+            from attention_learning import message_id
+            if not ws or ws.self_id == target:
+                return False
+            return bool(message_id(await extensions.send(ws, 'private', None, target, text)))
+
+        extensions.spawn(daily_report_loop(
+            Path(__file__).resolve().parent,
+            lambda: active_ws,
+            MASTER_QQ,
+            send_daily_report,
+        ))
 
     recovery_checked = False
     event_deduplicator = EventDeduplicator()

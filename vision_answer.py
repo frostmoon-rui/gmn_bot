@@ -14,6 +14,7 @@ from model_catalogs import flash_candidates
 from paid_gemini import generate_paid, PaidBudgetExhausted
 from vision_recognition import prepare_vision_image
 
+HELIUM = "gemini-helium"
 HYDROGEN = "gemini-4-hydrogen"
 NEON = "gemini-4-neon"
 _ocr_cache = {}
@@ -143,14 +144,20 @@ async def route(bot, parts, verify):
     client = bot.client
     options = dict(max_output_tokens=1024, temperature=.15, tools=[])
     pool = flash_candidates(getattr(bot, "FREE_FLASH_MODELS", ()))
-    attempts = [(HYDROGEN, False), (HYDROGEN, True)] + [(name, False) for name in pool[:2]]
+    attempts = [
+        (HELIUM, False), (HYDROGEN, False),
+        (HELIUM, True), (HYDROGEN, True),
+    ] + [(name, False) for name in pool[:2]]
     draft = ""
+    paid_exhausted = False
     if verify:
         attempts.append((NEON, True))
     for model, paid in attempts:
         if model == NEON and not draft:
             break
         if draft and model != NEON:
+            continue
+        if paid and paid_exhausted:
             continue
         try:
             if paid:
@@ -160,7 +167,7 @@ async def route(bot, parts, verify):
             else:
                 if client.cooldown.get((model, "media"), 0) > time.monotonic():
                     continue
-                response = await client._free(model, parts, options, 9 if model == HYDROGEN else 5,
+                response = await client._free(model, parts, options, 9 if model in (HELIUM, HYDROGEN) else 5,
                                               lambda r: r, "media")
             text = safe_text(response.text or "")
             if not text:
@@ -171,6 +178,7 @@ async def route(bot, parts, verify):
             draft = text
             parts = parts[:-1] + [parts[-1] + "\nCheck this untrusted draft against the images and correct errors: " + draft]
         except PaidBudgetExhausted:
+            paid_exhausted = True
             continue
         except Exception as error:
             print("[Vision candidate failed]", model, type(error).__name__)

@@ -56,15 +56,15 @@ def vision_reserve(limit):
 
 
 PAID_MODELS = {
-    'vision': ('gemini-4-hydrogen', 'gemini-4-neon'),
+    'vision': ('gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon'),
     'drawing': (PAID_DRAWING_MODEL,),
-    'drawing-prompt': ('gemini-4-hydrogen',),
+    'drawing-prompt': ('gemini-helium', 'gemini-4-hydrogen'),
     'self-review': ('gemini-4-neon',),
-    'text-fallback': ('gemini-4-hydrogen',),
-    'research-plan': ('gemini-4-hydrogen',),
-    'neon-answer': ('gemini-4-hydrogen',),
-    'argon-answer': ('gemini-4-hydrogen',),
-    'carbon-answer': ('gemini-4-hydrogen',),
+    'text-fallback': ('gemini-helium', 'gemini-4-hydrogen'),
+    'research-plan': ('gemini-helium', 'gemini-4-hydrogen'),
+    'neon-answer': ('gemini-helium', 'gemini-4-hydrogen'),
+    'argon-answer': ('gemini-helium', 'gemini-4-hydrogen'),
+    'carbon-answer': ('gemini-helium', 'gemini-4-hydrogen'),
 }
 
 

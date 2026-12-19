@@ -56,7 +56,7 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bot.client.aio.models.generate_content.call_args.kwargs['model'], 'gemini-4-neon')
             self.assertEqual(paid.await_count, int(bool(failure)))
             if failure:
-                self.assertEqual(paid.call_args.args[1], 'gemini-4-hydrogen')
+                self.assertEqual(paid.call_args.args[1], 'gemini-helium')
 
     async def test_all_gemini_failures_use_mimo_flash_for_validated_plan(self):
         bot = fake_bot(RuntimeError('free failed'))
@@ -64,7 +64,8 @@ class PaidPolicyTests(unittest.IsolatedAsyncioTestCase):
             {'query': 'nonverbal cognition evidence', 'mode': 'wiki', 'topic': 'Thought'}]})
         with patch('paid_gemini.generate_paid', AsyncMock(side_effect=RuntimeError('paid failed'))) as paid:
             plan = await gemini_plan(bot, 'Question')
-        self.assertEqual(paid.await_count, 1)
+        self.assertEqual(paid.await_count, 2)
+        self.assertEqual([c.args[1] for c in paid.await_args_list], ['gemini-helium', 'gemini-4-hydrogen'])
         self.assertEqual(plan[0]['topic'], 'Thought')
         self.assertEqual(bot.call_mimo_direct_question.call_args.args[1], 'mimo-v2.6-flash')
 

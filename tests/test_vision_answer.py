@@ -44,7 +44,7 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await vision.answer(self.bot, self.images * 2, "compare"), "12 V")
         self.free.assert_awaited_once()
         model, parts = self.free.await_args.args[:2]
-        self.assertEqual(model, vision.HYDROGEN)
+        self.assertEqual(model, vision.HELIUM)
         self.assertEqual([p.inline_data.data for p in parts[:-1]], [picture()] * 2)
         self.assertIn("compare", parts[-1])
 
@@ -55,10 +55,10 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.free.assert_not_awaited()
 
     async def test_paid_then_flash(self):
-        self.free.side_effect = [TimeoutError(), NS(text="fallback")]
+        self.free.side_effect = [TimeoutError(), TimeoutError(), NS(text="fallback")]
         with patch.object(vision, "generate_paid", AsyncMock(side_effect=paid.PaidBudgetExhausted)) as api:
             self.assertEqual(await vision.answer(self.bot, self.images, "read"), "fallback")
-            self.assertEqual(api.await_args.args[1], vision.HYDROGEN)
+            self.assertEqual(api.await_args.args[1], vision.HELIUM)
             self.assertEqual(self.free.await_args.args[0], "gemini-3.8-flash")
 
     async def test_review_failure_preserves_answer(self):

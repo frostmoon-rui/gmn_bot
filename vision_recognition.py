@@ -76,7 +76,7 @@ class VisionRecognizer:
 
     @staticmethod
     def is_vision_model(name):
-        return name in ('gemini-4-hydrogen', 'gemini-4-neon')
+        return name in ('gemini-helium', 'gemini-4-helium', 'gemini-4-hydrogen', 'gemini-4-neon')
 
     async def record_success(self, model, latency):
         async with self.state_lock:

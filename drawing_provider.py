@@ -59,8 +59,8 @@ def valid_image(data):
 async def compose_prompt(bot, request, portrait='', ratio='1:1'):
     import json
     import re
-    from gemini_route import HYDROGEN
-    from paid_gemini import generate_paid
+    from gemini_route import HELIUM, HYDROGEN
+    from paid_gemini import PaidBudgetExhausted, generate_paid
     from response_visibility import visible_response_text
 
     original = request + portrait
@@ -76,8 +76,18 @@ async def compose_prompt(bot, request, portrait='', ratio='1:1'):
     )
     payload = json.dumps(dict(request=request, portrait_reference=portrait, aspect_ratio=ratio), ensure_ascii=False)
     try:
-        reply = await generate_paid(bot, HYDROGEN, payload, dict(
-            system_instruction=instruction, temperature=0.35, max_output_tokens=1024), 'drawing-prompt')
+        reply = None
+        for model_name in (HELIUM, HYDROGEN):
+            try:
+                reply = await generate_paid(bot, model_name, payload, dict(
+                    system_instruction=instruction, temperature=0.35, max_output_tokens=1024), 'drawing-prompt')
+                break
+            except PaidBudgetExhausted:
+                raise
+            except Exception:
+                continue
+        if reply is None:
+            return original
         text = visible_response_text(reply).strip()
         literals = re.findall(r'["“「]([^"”」]+)["”」]', request)
         if not text or len(text) > 4000 or any(chunk not in text for chunk in literals):

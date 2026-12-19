@@ -106,13 +106,14 @@ class DrawingFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_hydrogen_preserves_lettering_or_uses_original(self):
         from drawing_provider import compose_prompt
         generate = AsyncMock(side_effect=[SimpleNamespace(text='Two lights, "ABC" centered'),
-            SimpleNamespace(text='A light'), TimeoutError()])
+            SimpleNamespace(text='A light'), TimeoutError(), TimeoutError()])
         original = 'Two lights, "ABC"'
         with patch('paid_gemini.generate_paid', generate):
             for expected in [original + ' centered', original, original]:
                 self.assertEqual(await compose_prompt(object(), original, ratio='9:16'), expected)
+        self.assertEqual([c.args[1] for c in generate.call_args_list],
+                         ['gemini-helium', 'gemini-helium', 'gemini-helium', 'gemini-4-hydrogen'])
         for call in generate.call_args_list:
-            self.assertEqual(call.args[1], 'gemini-4-hydrogen')
             self.assertEqual(call.args[4], 'drawing-prompt')
             self.assertIn('9:16', call.args[2])
             self.assertIn('Nano Banana 3', call.args[3]['system_instruction'])

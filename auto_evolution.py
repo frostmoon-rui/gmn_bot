@@ -94,6 +94,24 @@ def resolve_codex(configured_path):
         if configured_path:
             LOG.warning("Configured Codex path expired, using installed CLI")
         return found
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | "
+                 "Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation)"],
+                capture_output=True, text=True, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            install_dir = (proc.stdout or "").strip()
+            if install_dir:
+                candidate = Path(install_dir) / "app" / "resources" / "codex.exe"
+                if candidate.is_file():
+                    if configured_path:
+                        LOG.warning("Configured Codex path expired, using installed Appx CLI")
+                    return str(candidate)
+        except (OSError, subprocess.SubprocessError):
+            pass
     return None
 
 
