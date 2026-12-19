@@ -345,19 +345,41 @@ class Extensions:
                 return data
             return None
         async def model():
+            from weather_extra_sources import fetch_air_quality
             normalized = await point()
+            async def air_quality():
+                try:
+                    return await asyncio.to_thread(fetch_air_quality, normalized, request_weather_json)
+                except Exception as aq_error:
+                    print('[Open-Meteo AQ unavailable]:', error_code(aq_error))
+                    return None
+            aq_task = asyncio.create_task(air_quality())
             try:
                 data = await asyncio.to_thread(open_meteo, normalized, self.b.WMO_WEATHER_MAP)
             except (OSError, ValueError, KeyError) as primary_error:
+                aq_task.cancel()
                 cached = await asyncio.to_thread(self.weather_history.model_forecast, normalized)
                 if not cached:
                     raise
                 cached['endpoint_status'] = {'cached forecast': error_code(primary_error)}
                 print('[Open-Meteo]: Using cached hourly forecast;', error_code(primary_error))
                 return cached
+            except BaseException:
+                aq_task.cancel()
+                raise
             if data and data.get('hours'):
                 await asyncio.to_thread(self.weather_history.model_forecast, normalized, data)
+            if isinstance(data, dict):
+                aq = await aq_task
+                if aq:
+                    data['air_quality'] = aq
+            else:
+                aq_task.cancel()
             return data
+        async def met_norway():
+            from weather_extra_sources import fetch_met_norway
+            normalized = await point()
+            return await asyncio.to_thread(fetch_met_norway, normalized, request_weather_json)
         def bridge(label, endpoint, token):
             async def run():
                 normalized = await point()
@@ -382,6 +404,7 @@ class Extensions:
             if endpoint:
                 providers.append((label, bridge(label, endpoint, os.getenv(variable+'_TOKEN', '').strip())))
         providers.append(('Open-Meteo', model))
+        providers.append(('MET Norway', met_norway))
         try:
             result = await self.weather_aggregator.collect(location, providers)
         finally:

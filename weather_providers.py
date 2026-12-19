@@ -143,9 +143,10 @@ def merge_weather(results):
         output.setdefault(key, 'unknown')
     output.setdefault('desc', 'unknown')
     for _, data in usable:
-        if data.get('source') == output['field_sources'].get('uv') and data.get('uv_kind'):
+        if not output.get('uv_kind') and data.get('source') == output['field_sources'].get('uv') and data.get('uv_kind'):
             output['uv_kind'] = data['uv_kind']
-            break
+        if not output.get('air_quality') and isinstance(data.get('air_quality'), dict):
+            output['air_quality'] = copy.deepcopy(data['air_quality'])
     # Preserve the selected temperature source and sample time, not another metric timestamp.
     source_for_temp = output['field_sources'].get('temp', output['source'])
     report = output['source_reports'].get(source_for_temp, {})
@@ -242,11 +243,16 @@ def request_json(url, payload=None, headers=None, timeout=8):
     parsed = urllib.parse.urlsplit(url)
     open_meteo_request = (
         payload is None and headers is None and parsed.scheme == 'https'
-        and parsed.netloc in {'api.open-meteo.com', 'geocoding-api.open-meteo.com'}
+        and parsed.netloc in {'api.open-meteo.com', 'geocoding-api.open-meteo.com', 'air-quality-api.open-meteo.com'}
     )
-    proxy = urllib.request.getproxies().get('https') if open_meteo_request else None
+    met_no_request = (
+        payload is None and parsed.scheme == 'https' and parsed.netloc == 'api.met.no'
+    )
+    proxy = urllib.request.getproxies().get('https') if (open_meteo_request or met_no_request) else None
     if open_meteo_request:
         timeout = max(timeout, 18 if parsed.netloc == 'api.open-meteo.com' else 10)
+    elif met_no_request:
+        timeout = max(timeout, 12)
     routes = [('system', urllib.request.urlopen, timeout)] * (2 if payload is None else 1)
     if proxy:
         parsed_proxy = urllib.parse.urlsplit(proxy)

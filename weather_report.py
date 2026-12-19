@@ -176,6 +176,17 @@ def format_weather(data, target='today', labels=None, translate=None, diagnostic
     if available(data.get('desc')):
         lines.append(labels['desc'] + ': ' + text(data['desc']))
     lines.append(fields(data, True))
+    aq = data.get('air_quality')
+    if target != 'tomorrow' and isinstance(aq, dict):
+        aq_parts = []
+        if scalar(aq.get('us_aqi')) is not None:
+            cat = ' (' + text(aq['category']) + ')' if aq.get('category') else ''
+            aq_parts.append(f"AQI {int(round(float(aq['us_aqi'])))}{cat}")
+        for aq_key, aq_label in (('pm2_5', 'PM2.5'), ('pm10', 'PM10'), ('ozone', 'O3'), ('no2', 'NO2')):
+            if scalar(aq.get(aq_key)) is not None:
+                aq_parts.append(f"{aq_label} {scalar(aq[aq_key])} µg/m³")
+        if aq_parts:
+            lines.append(' | '.join(aq_parts))
     lines += ['', labels['daily']]
     days = data.get('days', [])
     if target == 'tomorrow' and not has_tomorrow(data):

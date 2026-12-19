@@ -12,7 +12,9 @@ from weather_standard import number, row_time, sample_time
 from weather_status import LABELS as STATUS_LABELS, footer_lines
 
 WIDTH, MARGIN, GAP = 1800, 56, 24
-INK, MUTED, PAPER = '#203348', '#66798a', '#f1f4f6'
+INK, MUTED, PAPER = '#203348', '#607486', '#eff3f7'
+CARD_BORDER = '#d6e1ea'
+AXIS_UNITS = {'uv': 'UV'}
 COLORS = {
     'temp':'#d66b3d', 'feels_like':'#8260b0', 'min_temp':'#557fba', 'max_temp':'#d66b3d',
     'precipitation_mm':'#238d9e', 'rain_mm':'#568cce', 'showers_mm':'#599c83',
@@ -72,7 +74,7 @@ def scale_bounds(values, unit, zero=False):
     pad = max((high-low)*.12, .5 if unit in {'°C', 'hPa'} else .1)
     low, high = low-pad, high+pad
     if zero:
-        low, high = 0, max(high, .1)
+        low, high = 0, max(high, .5 if unit == 'cm' else .1)
     step = max((high-low)/4, .01)
     base = 10**math.floor(math.log10(step))
     step = next(k*base for k in (1, 2, 5, 10) if k*base >= step)
@@ -87,6 +89,21 @@ def axis_ticks(low, high, unit):
     step=next(k*base for k in (1,2,5,10) if k*base>=raw)
     first=math.ceil(low/step)*step
     return [first+i*step for i in range(int(round((high-first)/step))+1)]
+
+
+def spaced_ticks(ticks, yy, min_gap=38):
+    """Filter intermediate ticks so 28px axis labels never collide vertically."""
+    if len(ticks) <= 2:
+        return ticks
+    kept = [ticks[0]]
+    last_y = yy(ticks[0])
+    for tick in ticks[1:-1]:
+        cy = yy(tick)
+        if abs(last_y - cy) >= min_gap and abs(cy - yy(ticks[-1])) >= min_gap:
+            kept.append(tick)
+            last_y = cy
+    kept.append(ticks[-1])
+    return kept
 
 
 def elapsed_seconds(first, second):
@@ -206,7 +223,7 @@ class Painter:
     def panel(self, box, keys, rows, originals, data, kind, major):
         x, y, right, bottom = box
         width, daily = right-x, kind == 'daily'
-        self.draw.rounded_rectangle(box, radius=WEATHER_PANEL_RADIUS, fill='white', outline='#e4e9ed', width=1)
+        self.draw.rounded_rectangle(box, radius=WEATHER_PANEL_RADIUS, fill='white', outline=CARD_BORDER, width=1)
         heading = self.label(keys[0], daily)
         if daily and any(key in keys for key in ('min_temp', 'max_temp')):
             heading = self.labels['min_temp']+' / '+self.labels['max_temp']
@@ -250,9 +267,7 @@ class Painter:
         left,end,base=x+105,right-65,bottom-84
         def yy(value):
             return base-(value-low)/(high-low)*(base-top)
-        ticks=axis_ticks(low,high,'°C')
-        if base-top<130 and len(ticks)>3:
-            ticks=[ticks[0],ticks[len(ticks)//2],ticks[-1]]
+        ticks=spaced_ticks(axis_ticks(low,high,'°C'), yy)
         for tick in ticks:
             height=yy(tick)
             self.draw.line((left,height,end,height),fill='#e8edf2',width=1)
@@ -347,14 +362,15 @@ class Painter:
             low, high = scale_bounds(values, unit, zero=unit not in {'°C','hPa','°'})
             def yy(value, low=low, high=high):
                 return base-(value-low)/(high-low)*(base-top)
-            for tick in axis_ticks(low, high, unit):
+            for tick in spaced_ticks(axis_ticks(low, high, unit), yy):
                 height = yy(tick)
                 if axis_index == 0:
-                    self.draw.line((left, height, end, height), fill='#e8edf2', width=1)
+                    self.draw.line((left, height, end, height), fill='#e5ecf1', width=1)
                 caption = f'{tick:g}'
                 tx = x+16 if axis_index == 0 else end+18
                 self.write(tx, height-17, caption, 28, MUTED, 85)
-            self.write(left if axis_index == 0 else end-35, top-37, unit or self.label(members[0], daily), 26, MUTED, 160)
+            axis_label = unit or AXIS_UNITS.get(members[0], self.label(members[0], daily))
+            self.write(left if axis_index == 0 else end-35, top-37, axis_label, 26, MUTED, 160)
             for key in members:
                 color = COLORS.get(key, '#66798a')
                 if key in RAIN or key == 'snowfall_cm':
@@ -387,8 +403,8 @@ class Painter:
                         index = max(run, key=lambda i:rows[i][key])
                         caption=f'{rows[index][key]:g}'
                         text_width=min(110,self.draw.textlength(caption,font=self.font(24)))
-                        label_x=max(left,min(end-text_width-4,positions[index]+8))
-                        self.write(label_x,max(top,yy(rows[index][key])-34),caption,24,color,110)
+                        label_x=max(left+4,min(end-text_width-4,positions[index]+8))
+                        self.write(label_x,max(top+4,yy(rows[index][key])-34),caption,24,color,110)
         count = min(len(rows), 7 if end-left>1000 else 4)
         indices = sorted({round(i*(len(rows)-1)/max(1,count-1)) for i in range(count)})
         for index in indices:
@@ -443,7 +459,18 @@ def render_dashboard(data, labels, translate, font, target='today'):
         if number(hero.get(key)) is not None:
             suffix = ' ('+labels['daily_uv' if target=='tomorrow' or data.get('uv_kind')=='daily maximum' else 'current_uv']+')' if key=='uv' else ''
             details.append(labels[key]+' '+value(key,METRICS[key])+suffix)
-    support=painter.wrap('   ·   '.join(details),WIDTH-2*MARGIN,28)
+    support=[line.rstrip(' ·') for line in painter.wrap('   ·   '.join(details),WIDTH-2*MARGIN,28)]
+    aq = data.get('air_quality')
+    if target != 'tomorrow' and isinstance(aq, dict):
+        aq_details=[]
+        if number(aq.get('us_aqi')) is not None:
+            cat = f" ({translate(str(aq['category']))})" if aq.get('category') else ''
+            aq_details.append(f"AQI {int(round(aq['us_aqi']))}{cat}")
+        for aq_key, aq_label in (('pm2_5', 'PM2.5'), ('pm10', 'PM10'), ('ozone', 'O3'), ('no2', 'NO2')):
+            if number(aq.get(aq_key)) is not None:
+                aq_details.append(f"{aq_label} {aq[aq_key]:g} µg/m³")
+        if aq_details:
+            support+=[line.rstrip(' ·') for line in painter.wrap('   ·   '.join(aq_details),WIDTH-2*MARGIN,28)]
     if data.get('capital_reference'):
         support+=painter.wrap(labels['capital_reference'],WIDTH-2*MARGIN,26)
     header=370+max(1,len(support))*38+22
@@ -503,7 +530,9 @@ def render_dashboard(data, labels, translate, font, target='today'):
     for index,(key,unit) in enumerate([('temp','°C'),('precipitation_mm','mm'),('wind_kmph','km/h')]):
         cw=widths[index]
         color=COLORS[key]
-        draw.rounded_rectangle((xx,132,xx+cw,350),radius=WEATHER_PANEL_RADIUS,fill='#e9dcd0' if index==0 else 'white')
+        draw.rounded_rectangle((xx,132,xx+cw,350),radius=WEATHER_PANEL_RADIUS,
+                               fill='#f6e5d7' if index==0 else 'white',
+                               outline='#e4c3a7' if index==0 else CARD_BORDER,width=1)
         heading=labels['max_temp'] if key=='temp' and target=='tomorrow' else labels['precipitation_sum'] if key=='precipitation_mm' and target=='tomorrow' else labels[key]
         primary=value('max_temp' if key=='temp' and target=='tomorrow' else key,unit)
         if key=='wind_kmph' and number(hero.get(key)) is None and hero.get('wind_force'):
@@ -517,7 +546,7 @@ def render_dashboard(data, labels, translate, font, target='today'):
             painter.write(xx+24,182,primary,38,color,cw-48,bold=True)
         if key=='temp':
             weather_icon(draw,xx+cw-88,151,54,original if target=='tomorrow' else hero,
-                         target=='tomorrow',background='#e9dcd0')
+                         target=='tomorrow',background='#f6e5d7')
             metric='min_temp' if target=='tomorrow' else 'feels_like'
             detail=labels[metric]+' '+value(metric,'°C')
             if hero.get('desc'):

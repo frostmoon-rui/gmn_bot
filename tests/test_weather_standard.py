@@ -199,7 +199,11 @@ class WeatherPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['wind_kmph'], 14)
         self.assertEqual(result['hours'][0]['temp'], 5)
         fallback.assert_called_once()
-        network.assert_not_called()
+        for call in network.call_args_list:
+            url = call.args[0]
+            self.assertNotIn('geocoding-api.open-meteo.com', url)
+            self.assertIn('44.431', url)
+            self.assertIn('84.6762', url)
         ext.normalize_location.assert_awaited_once()
 
 
