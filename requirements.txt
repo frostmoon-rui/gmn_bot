@@ -1,4 +1,4 @@
-google-genai
+google-genai>=3.8.0
 websockets
 Pillow
 tzdata
