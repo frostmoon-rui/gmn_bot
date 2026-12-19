@@ -27,10 +27,11 @@ import auto_evolution
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 DATA = LOCAL / "GMN" / "autonomy_dev_logs"
 AGY = LOCAL / "Microsoft/WinGet/Links/agy.exe"
+HELIUM = "gemini-helium-high"
 HYDROGEN = "gemini-4-hydrogen-high"
 NEON = "gemini-4-neon-high"
 OPUS = "claude-opus-5-5-medium"
-MODEL_GROUPS = {OPUS: "Claude and GPT models", HYDROGEN: "Gemini Models", NEON: "Gemini Models"}
+MODEL_GROUPS = {OPUS: "Claude and GPT models", HELIUM: "Gemini Models", HYDROGEN: "Gemini Models", NEON: "Gemini Models"}
 REMOTE = "https://github.com/frostmoon-rui/gmn_bot_autonomy.git"
 FLOOR = 30
 
@@ -249,9 +250,9 @@ def run_model(model_dir, archive, snapshots, attempt, frame, contract, settings,
     if role == "auditor":
         model = NEON
     else:
-        model = OPUS if opus_ready and role != "executor" else HYDROGEN
-    for call in range(2):
-        if model != OPUS and remaining(row, HYDROGEN) < FLOOR:
+        model = OPUS if opus_ready and role != "executor" else HELIUM
+    for call in range(3):
+        if model != OPUS and remaining(row, HELIUM) < FLOOR:
             row["error"] = "Gemini quota is below the 30% stop threshold."
             quota_report(report, snapshots)
             raise Halt(row["error"])
@@ -296,8 +297,12 @@ def run_model(model_dir, archive, snapshots, attempt, frame, contract, settings,
         if model == OPUS and (limited or remaining(after, OPUS) == 0):
             if role == "planner":
                 return None, None
-            model = HYDROGEN
+            model = HELIUM
             row = gate(f"{attempt}_fallback_before", model_dir, report, snapshots)
+            continue
+        if model == HELIUM and not success and role != "planner":
+            model = HYDROGEN
+            row = gate(f"{attempt}_hydrogen_fallback_before", model_dir, report, snapshots)
             continue
         if role == "planner":
             return None, None
@@ -597,6 +602,69 @@ def clone(source, target):
     git(target, "remote", "remove", "origin")
 
 
+def install_and_verify(repo, *, site_packages=None, python_exe=None):
+    """Sync released gmn_autonomy into site-packages with smoke test and rollback."""
+    import site
+    src = Path(repo) / "src" / "gmn_autonomy"
+    if not src.is_dir():
+        return {"installed": False, "verified": False, "rolled_back": False, "reason": "source directory missing"}
+    target_root = Path(site_packages) if site_packages is not None else Path(site.getsitepackages()[-1]) / "gmn_autonomy"
+    if not target_root.is_dir():
+        # Check user site-packages fallback before skipping
+        user_site = Path(site.getusersitepackages()) / "gmn_autonomy"
+        if user_site.is_dir():
+            target_root = user_site
+        else:
+            return {"installed": False, "verified": False, "rolled_back": False, "reason": "site-packages target missing"}
+    exe = str(python_exe or sys.executable)
+    backup_dir = None
+    try:
+        backup_dir = Path(tempfile.mkdtemp(prefix="gmn-autonomy-bak-")) / "gmn_autonomy"
+        shutil.copytree(target_root, backup_dir)
+        for item in src.rglob("*.py"):
+            rel = item.relative_to(src)
+            dst = target_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dst)
+        smoke = subprocess.run(
+            [exe, "-c",
+             "from gmn_autonomy import ActiveLearningRuntime; "
+             "from gmn_autonomy.core.roles import COGNITIVE_ROLES; "
+             "assert len(COGNITIVE_ROLES) >= 8"],
+            capture_output=True, text=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if smoke.returncode != 0:
+            shutil.rmtree(target_root)
+            shutil.copytree(backup_dir, target_root)
+            return {
+                "installed": False, "verified": False, "rolled_back": True,
+                "reason": (smoke.stderr or "smoke test failed").strip()[:160],
+            }
+        return {"installed": True, "verified": True, "rolled_back": False, "restart_required": True}
+    except Exception as error:
+        if backup_dir is not None and backup_dir.is_dir():
+            try:
+                if target_root.exists():
+                    shutil.rmtree(target_root)
+                shutil.copytree(backup_dir, target_root)
+            except OSError:
+                pass
+        return {"installed": False, "verified": False, "rolled_back": bool(backup_dir), "reason": type(error).__name__}
+    finally:
+        if backup_dir is not None and backup_dir.parent.is_dir():
+            shutil.rmtree(backup_dir.parent, ignore_errors=True)
+
+
+def sanitize_reason(reason, *, paths=()):
+    text = " ".join(str(reason or "").split())
+    for p in paths:
+        if p:
+            text = text.replace(str(p), "<path>").replace(Path(p).as_posix(), "<path>")
+    text = re.sub(r"[A-Za-z]:\\[^\s\"']+", "<path>", text)
+    return text[:120]
+
+
 def release(repo, base, version, changed, patch, *, active=lambda: None, intent=None):
     refs = git(repo, "ls-remote", REMOTE, "refs/heads/main", f"refs/tags/v{version}").splitlines()
     if refs != [f"{base}\trefs/heads/main"]:
@@ -794,19 +862,34 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
                 active()
                 commit = release(repo, base, args.version, changed, patch, active=active,
                                  intent=archive / "publish_intent.json")
-                save(archive / "release.json", {"commit": commit, "tag": f"v{args.version}"})
+                install_state = install_and_verify(repo)
+                release_record = {
+                    "version": args.version,
+                    "commit": commit,
+                    "tag": f"v{args.version}",
+                    "topic": topic,
+                    "released_at": datetime.now(timezone.utc).isoformat(),
+                    **install_state,
+                }
+                save(archive / "release.json", release_record)
+                save(DATA / "latest_release.json", release_record)
                 desire_outcome(database, account, topic, "released")
                 outcome = notice["released"].format(version=args.version, commit=commit[:12])
+                if install_state.get("verified"):
+                    outcome += "\nLocal package synced & smoke-tested; restart bot worker per GEMINI.md to activate."
+                elif install_state.get("rolled_back"):
+                    outcome += "\nLocal smoke test failed; previous site-packages restored automatically."
                 succeeded = True
         except (Halt, OSError, ValueError, KeyError, TypeError, SyntaxError, sqlite3.Error,
                 subprocess.TimeoutExpired) as error:
+            clean_reason = sanitize_reason(error, paths=(Path.home(),))
             save(archive / "stopped.json", {"stage": stage, "reason": str(error)})
             selections = list(archive.glob("*/selection.json"))
             if selections:
                 latest = max(selections, key=lambda path: path.stat().st_mtime_ns)
                 recorded = json.loads(latest.read_text(encoding="utf-8"))
                 message = recorded["summary"] or message
-            outcome = notice["stopped"].format(stage=stage)
+            outcome = notice["stopped"].format(stage=stage) + (f"\nReason: {clean_reason}" if clean_reason else "")
             print(str(error), flush=True)
         report = json.loads((archive / "usage_report.json").read_text(encoding="utf-8")) if snapshots else {}
         def summarize(model):
@@ -817,7 +900,7 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
                 return notice["unknown"]
             return " → ".join(f"{value['remaining_percent']}%" for value in values)
         names = ", ".join(report.get("models_used") or report.get("models_attempted") or []) or notice["unknown"]
-        usage = f"{names} | Opus (Claude/GPT): {summarize(OPUS)} | Gemini: {summarize(HYDROGEN)}"
+        usage = f"{names} | Opus (Claude/GPT): {summarize(OPUS)} | Gemini (Helium/Neon): {summarize(HELIUM)}"
         audits = sorted(archive.glob("*/audit.json"), key=lambda path: path.stat().st_mtime_ns)
         reviews = list(archive.glob("codex_*/codex_timing.json"))
         state = json.loads(audits[-1].read_text(encoding="utf-8"))["decision"] if audits else "pending"

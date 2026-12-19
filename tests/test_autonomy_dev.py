@@ -62,8 +62,8 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 result(quota(35)), result(quota(35)), MODEL_OK, result(quota(34)),
             ]) as cli:
                 _, model = autonomy_dev.run_model(root, run, [], "repair", {}, {}, root / "settings")
-            self.assertEqual(model, autonomy_dev.HYDROGEN)
-            self.assertEqual(cli.call_args_list[4].args[0][2], autonomy_dev.HYDROGEN)
+            self.assertEqual(model, autonomy_dev.HELIUM)
+            self.assertEqual(cli.call_args_list[4].args[0][2], autonomy_dev.HELIUM)
 
     def test_hydrogen_stops_on_postflight_floor_breach(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -192,8 +192,8 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 result(quota(35)), MODEL_OK, result(quota(34)),
             ]) as cli:
                 _, model = autonomy_dev.run_model(root, run, snapshots, "audit", {}, {}, root / "settings")
-            self.assertEqual(model, autonomy_dev.HYDROGEN)
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HYDROGEN)
+            self.assertEqual(model, autonomy_dev.HELIUM)
+            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
 
 
     def test_automatic_insufficient_score_skips_model_and_notification(self):
@@ -271,8 +271,8 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 result(quota(35)), MODEL_OK, result(quota(34)),
             ]) as cli:
                 _, model = autonomy_dev.run_model(root, run, [], "executor", {}, {}, root / "settings", role="executor")
-                self.assertEqual(model, autonomy_dev.HYDROGEN)
-                self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HYDROGEN)
+                self.assertEqual(model, autonomy_dev.HELIUM)
+                self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
         self.assertEqual(autonomy_dev.OPUS, "claude-opus-5-5-medium")
 
 
@@ -313,8 +313,8 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             ]) as cli:
                 _, model = autonomy_dev.run_model(root, run, [], "native", {}, {}, root / "settings",
                                                   role="executor")
-            self.assertEqual(model, autonomy_dev.HYDROGEN)
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HYDROGEN)
+            self.assertEqual(model, autonomy_dev.HELIUM)
+            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
 
 
     def test_dead_pid_residue_does_not_block_kernel_lock(self):

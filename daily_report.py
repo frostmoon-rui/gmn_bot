@@ -204,6 +204,40 @@ def _collect_db_counts(base_dir: Path) -> dict:
     return info
 
 
+def _collect_automation_feedback(base_dir: Path, day: str) -> dict:
+    out = {"sent": 0, "replied": 0, "positive": 0, "stopped": 0, "rolled_back": 0, "latest_release": None, "decision_model": "unknown"}
+    try:
+        from gemini_special import DECISION
+        out["decision_model"] = DECISION
+    except Exception:
+        pass
+    autonomy_db = base_dir / "autonomy.local.sqlite3"
+    if autonomy_db.is_file():
+        try:
+            with closing(sqlite3.connect(f"file:{autonomy_db}?mode=ro", uri=True)) as conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='social_outreach_outcomes'"
+                ).fetchone()
+                if exists:
+                    for event, count in conn.execute(
+                        "SELECT event, COUNT(*) FROM social_outreach_outcomes WHERE day=? GROUP BY event",
+                        (day,),
+                    ).fetchall():
+                        if event in out:
+                            out[event] = int(count)
+        except sqlite3.Error:
+            pass
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        rel_path = Path(local_app) / "GMN" / "autonomy_dev_logs" / "latest_release.json"
+        if rel_path.is_file():
+            try:
+                out["latest_release"] = json.loads(rel_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+    return out
+
+
 def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: datetime | None = None) -> str:
     root = Path(base_dir)
     current = (now or now_beijing()).astimezone(BEIJING)
@@ -211,6 +245,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
     logs = _collect_log_stats(root, report_day)
     paid = _collect_paid_stats(root, report_day)
     dbs = _collect_db_counts(root)
+    feedback = _collect_automation_feedback(root, report_day)
 
     sup_pid = "?"
     desktop_path = root / "windows_bot_desktop.local.json"
@@ -272,8 +307,13 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         "[Autonomy & External Sources]",
         f"- Autonomy DB: profiles {dbs['profiles'] if dbs['profiles'] is not None else '?'} | reviews {dbs['reviews'] if dbs['reviews'] is not None else '?'} | desires {dbs['desires'] if dbs['desires'] is not None else '?'}",
         f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Codex CLI: {codex_status}",
+        f"- Decision model: {feedback['decision_model']} | Outreach outcomes: sent {feedback['sent']} / replied {feedback['replied']} / positive {feedback['positive']} / stopped {feedback['stopped']} / rolled_back {feedback['rolled_back']}",
         f"- Earthquake official: ok {logs['eq_official_ok']} / fail {logs['eq_official_fail']} | QQ Music: {logs['qq_music']}",
     ]
+    rel = feedback.get("latest_release")
+    if isinstance(rel, dict) and rel.get("version"):
+        sync_label = "synced & smoke-tested (restart pending)" if rel.get("verified") else ("rolled back" if rel.get("rolled_back") else "not synced")
+        lines.append(f"- Latest release: v{rel['version']} ({str(rel.get('commit',''))[:7]}) | {sync_label}")
     return "\n".join(lines)
 
 

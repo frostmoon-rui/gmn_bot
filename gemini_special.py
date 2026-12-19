@@ -12,7 +12,7 @@ from pathlib import Path
 from local_settings import setting
 from paid_gemini import reserve_paid_call, meter_key
 
-DECISION = 'gemini-decision-1'
+DECISION = 'gemini-decision-2'
 VOICE = 'gemini-transcribe-1'
 SPEAK = 'edge-speech'
 VIDEO = 'gemini-omni-1.2-flash'
@@ -91,7 +91,7 @@ async def assess(text, *, review=False, criteria=None):
 
 async def allow_chime(text):
     scores = await assess(text)
-    return scores is not None and (scores['quiet'] < .55 and scores['welcome'] >= .60)
+    return scores is not None and (scores['quiet'] < .50 and scores['welcome'] >= .65)
 
 
 async def review_hint(payload):
@@ -101,7 +101,7 @@ async def review_hint(payload):
         if data.get('kind') != 'group' or len(turns) < 2:
             return '', False
         scores = await assess(json.dumps(turns[-3:], ensure_ascii=False), review=True)
-        if scores and scores['miss'] >= .75:
+        if scores and scores['miss'] >= .78:
             return (' Check for missed requests or duplicate tool actions. Only record a supported '
                     'improvement using the existing topic catalog.', scores['deep'] >= .90)
     except Exception:
