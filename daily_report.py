@@ -255,13 +255,14 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         except (OSError, ValueError, AttributeError):
             pass
 
-    codex_status = "unset"
-    codex_cfg = _read_setting(root, "AUTO_EVOLUTION_CODEX_EXE", "")
+    agy_status = "unset"
+    agy_cfg = _read_setting(root, "AUTO_EVOLUTION_AGY_EXE", "")
+    evo_model = _read_setting(root, "AUTO_EVOLUTION_MODEL", "gemini-helium-xhigh") or "gemini-helium-xhigh"
     try:
-        from auto_evolution import resolve_codex
-        codex_status = "ready" if resolve_codex(codex_cfg) else "unavailable"
+        from auto_evolution import resolve_agy
+        agy_status = "ready" if resolve_agy(agy_cfg) else "unavailable"
     except Exception:
-        codex_status = "ready" if codex_cfg and Path(codex_cfg).is_file() else "unavailable"
+        agy_status = "ready" if agy_cfg and Path(agy_cfg).is_file() else "unavailable"
 
     lines = [
         f"GMN Bot Daily Runtime Report ({report_day})",
@@ -306,7 +307,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         "",
         "[Autonomy & External Sources]",
         f"- Autonomy DB: profiles {dbs['profiles'] if dbs['profiles'] is not None else '?'} | reviews {dbs['reviews'] if dbs['reviews'] is not None else '?'} | desires {dbs['desires'] if dbs['desires'] is not None else '?'}",
-        f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Codex CLI: {codex_status}",
+        f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Executor: Antigravity ({evo_model}, {agy_status})",
         f"- Decision model: {feedback['decision_model']} | Outreach outcomes: sent {feedback['sent']} / replied {feedback['replied']} / positive {feedback['positive']} / stopped {feedback['stopped']} / rolled_back {feedback['rolled_back']}",
         f"- Earthquake official: ok {logs['eq_official_ok']} / fail {logs['eq_official_fail']} | QQ Music: {logs['qq_music']}",
     ]

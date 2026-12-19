@@ -37,35 +37,36 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(autonomy_dev.Halt):
                 autonomy_dev.quota_snapshot(invalid)
 
-    def test_opus_is_preferred_even_when_gemini_hits_the_floor(self):
+    def test_all_roles_use_gemini_helium_xhigh(self):
+        self.assertEqual(autonomy_dev.HELIUM, "gemini-helium-xhigh")
+        for role in ("route", "planner", "executor", "auditor", "final_review"):
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                run = root / "run"
+                run.mkdir()
+                snapshots = []
+                with patch.object(autonomy_dev, "command", side_effect=[
+                    result(quota(45, opus=0)), MODEL_OK, result(quota(43, opus=0)),
+                ]) as cli:
+                    _, model = autonomy_dev.run_model(root, run, snapshots, role, {}, {}, root / "settings", role=role)
+                self.assertEqual(model, "gemini-helium-xhigh")
+                self.assertEqual(cli.call_args_list[1].args[0][2], "gemini-helium-xhigh")
+                report = json.loads((root / "usage_report.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["groups"]["Gemini Models"]["net_change_points"], -2)
+
+    def test_helium_xhigh_stops_before_call_when_gemini_below_floor(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             run = root / "run"
             run.mkdir()
-            snapshots = []
             with patch.object(autonomy_dev, "command", side_effect=[
-                result(quota(28)), MODEL_OK, result(quota(26, opus=53)),
+                result(quota(28, opus=100)),
             ]) as cli:
-                _, model = autonomy_dev.run_model(root, run, snapshots, "repair", {}, {}, root / "settings")
-            self.assertEqual(model, autonomy_dev.OPUS)
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.OPUS)
-            report = json.loads((root / "usage_report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["groups"]["Claude and GPT models"]["net_change_points"], -2)
+                with self.assertRaisesRegex(autonomy_dev.Halt, "below the 30%"):
+                    autonomy_dev.run_model(root, run, [], "repair", {}, {}, root / "settings")
+            self.assertEqual(cli.call_count, 1)
 
-    def test_opus_rate_limit_rechecks_quota_before_hydrogen_fallback(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            run = root / "run"
-            run.mkdir()
-            with patch.object(autonomy_dev, "command", side_effect=[
-                result(quota(35)), result(code=1, stderr="HTTP 429 RESOURCE_EXHAUSTED"),
-                result(quota(35)), result(quota(35)), MODEL_OK, result(quota(34)),
-            ]) as cli:
-                _, model = autonomy_dev.run_model(root, run, [], "repair", {}, {}, root / "settings")
-            self.assertEqual(model, autonomy_dev.HELIUM)
-            self.assertEqual(cli.call_args_list[4].args[0][2], autonomy_dev.HELIUM)
-
-    def test_hydrogen_stops_on_postflight_floor_breach(self):
+    def test_helium_xhigh_stops_on_postflight_floor_breach(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             run = root / "run"
@@ -79,17 +80,31 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             self.assertEqual(report["groups"]["Gemini Models"]["net_change_points"], -6)
             self.assertIn("error", report["snapshots"][-1])
 
-    def test_other_opus_errors_do_not_spend_gemini_quota(self):
+    def test_model_error_halts_without_fallback_to_other_models(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             run = root / "run"
             run.mkdir()
             with patch.object(autonomy_dev, "command", side_effect=[
-                result(quota(35)), result(code=1, stderr="Authentication failed"), result(quota(35)),
+                result(quota(35)), result(code=1, stderr="HTTP 429 RESOURCE_EXHAUSTED"), result(quota(35)),
             ]) as cli:
                 with self.assertRaises(autonomy_dev.Halt):
                     autonomy_dev.run_model(root, run, [], "repair", {}, {}, root / "settings")
             self.assertEqual(cli.call_count, 3)
+
+    def test_final_review_uses_antigravity_helium_xhigh_not_codex(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "final"
+            review_ok = result('{"event":"result","result":{"status":"SUCCESS","structured_output":{"decision":"approve","findings":"ok"}}}\n')
+            with patch.object(autonomy_dev, "command", side_effect=[
+                result(quota(50)), review_ok, result(quota(49)),
+            ]) as cli:
+                autonomy_dev.final_review(root, archive, [], "diff --git a/x b/x\n", {"rationale": "Fix"})
+            self.assertEqual(cli.call_args_list[1].args[0][2], "gemini-helium-xhigh")
+            saved = json.loads((archive / "final_decision.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["decision"], "approve")
+            self.assertEqual(saved["model"], "gemini-helium-xhigh")
 
     def test_second_lock_is_rejected_and_released(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -178,24 +193,6 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             self.assertEqual(model.call_args.kwargs["feedback"], "Keep the passing tests")
 
 
-    def test_opus_limit_is_respected_for_followup_calls_in_same_window(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            run = root / "run"
-            run.mkdir()
-            snapshots = [{
-                "model": autonomy_dev.OPUS,
-                "groups": autonomy_dev.quota_snapshot(quota(35)),
-                "outcome": "rate_limited",
-            }]
-            with patch.object(autonomy_dev, "command", side_effect=[
-                result(quota(35)), MODEL_OK, result(quota(34)),
-            ]) as cli:
-                _, model = autonomy_dev.run_model(root, run, snapshots, "audit", {}, {}, root / "settings")
-            self.assertEqual(model, autonomy_dev.HELIUM)
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
-
-
     def test_automatic_insufficient_score_skips_model_and_notification(self):
         from datetime import datetime
         from types import SimpleNamespace
@@ -258,45 +255,22 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(args.version, "0.3.4")
 
-    def test_opus_planner_needs_hydrogen_quota_and_executor_never_uses_opus(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            run = root / "run"
-            run.mkdir()
-            with patch.object(autonomy_dev, "command", side_effect=[result(quota(29))]) as cli:
-                with self.assertRaisesRegex(autonomy_dev.Halt, "Hydrogen executor"):
-                    autonomy_dev.run_model(root, run, [], "planner", {}, {}, root / "settings", role="planner")
-                self.assertEqual(cli.call_count, 1)
-            with patch.object(autonomy_dev, "command", side_effect=[
-                result(quota(35)), MODEL_OK, result(quota(34)),
-            ]) as cli:
-                _, model = autonomy_dev.run_model(root, run, [], "executor", {}, {}, root / "settings", role="executor")
-                self.assertEqual(model, autonomy_dev.HELIUM)
-                self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
-        self.assertEqual(autonomy_dev.OPUS, "claude-opus-5-5-medium")
-
-
-
-    def test_failed_opus_plan_uses_hydrogen_and_sends_every_wish(self):
+    def test_gemini_executor_runs_without_separate_planner_call_and_sends_every_wish(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = {"src/example.py": "VALUE = 1"}
             ready = {"structured_output": {"title": "Example", "rationale": "Fix", "acceptance": "Test",
                                            "self_review": "Checked", "desire_key": "", "qq_summary": "Updated"}}
             wishes = [{"key": f"wish-{n}", "score": 2} for n in range(8)]
-            with patch.object(autonomy_dev, "run_model", side_effect=[
-                (None, None), (ready, autonomy_dev.HYDROGEN),
-            ]) as models:
+            with patch.object(autonomy_dev, "run_model", return_value=(ready, autonomy_dev.HELIUM)) as models:
                 proposal = autonomy_dev.gemini(root, root / "development", [], source, "English", desires=wishes)
             self.assertEqual(proposal["title"], "Example")
-            self.assertEqual([call.kwargs["role"] for call in models.call_args_list], ["planner", "executor"])
+            self.assertEqual([call.kwargs["role"] for call in models.call_args_list], ["executor"])
             report = (root / "development/gemini_self_review.md").read_text(encoding="utf-8")
-            self.assertIn(autonomy_dev.HYDROGEN, report)
-            for call in models.call_args_list:
-                self.assertIn("wish-7", call.args[4]["message"]["content"])
-            self.assertIn("Plan and select the task yourself", models.call_args_list[1].args[4]["message"]["content"])
+            self.assertIn(autonomy_dev.HELIUM, report)
+            self.assertIn("wish-7", models.call_args_list[0].args[4]["message"]["content"])
 
-    def test_provider_error_without_a_plan_returns_executor_fallback_to_caller(self):
+    def test_planner_error_returns_none_and_executor_uses_helium_xhigh(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             run = root / "run"
@@ -307,7 +281,7 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 model_result = autonomy_dev.run_model(root, run, [], "planner", {}, {}, root / "settings",
                                                       role="planner")
             self.assertEqual(model_result, (None, None))
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.OPUS)
+            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
             with patch.object(autonomy_dev, "command", side_effect=[
                 result(quota(45)), MODEL_OK, result(quota(44)),
             ]) as cli:

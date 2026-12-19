@@ -74,48 +74,40 @@ def command_action(message_type, actor, owner, text, aliases=()):
     return names.get(text.strip().rstrip(".!。！").strip().casefold())
 
 
-async def recover_at_startup(runtime, account, launcher=None, notice=None, codex=None):
+DEFAULT_AGY_MODEL = "gemini-helium-xhigh"
+
+
+async def recover_at_startup(runtime, account, launcher=None, notice=None, agy=None, model=None):
     """Run one recovery scan after an authenticated account arrives from NapCat."""
-    await _launch(runtime, account, "--resume-interrupted", launcher, notice, codex)
+    await _launch(runtime, account, "--resume-interrupted", launcher, notice, agy, model)
 
 
-async def trigger_from_event(runtime, account, launcher=None, notice=None, codex=None):
+async def trigger_from_event(runtime, account, launcher=None, notice=None, agy=None, model=None):
     if not await asyncio.to_thread(configured, runtime) or (await asyncio.to_thread(state, runtime))[0]:
         return
-    await _launch(runtime, account, "--on-idea", launcher, notice, codex)
+    await _launch(runtime, account, "--on-idea", launcher, notice, agy, model)
 
 
-def resolve_codex(configured_path):
+def resolve_agy(configured_path=None):
     import shutil
     if configured_path and Path(configured_path).is_file():
         return str(configured_path)
-    found = shutil.which("codex.exe" if os.name == "nt" else "codex")
+    found = shutil.which("agy.exe" if os.name == "nt" else "agy")
     if found and Path(found).is_absolute() and Path(found).is_file():
         if configured_path:
-            LOG.warning("Configured Codex path expired, using installed CLI")
+            LOG.warning("Configured Antigravity CLI path expired, using installed CLI")
         return found
-    if os.name == "nt":
-        try:
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | "
-                 "Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation)"],
-                capture_output=True, text=True, timeout=5,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            install_dir = (proc.stdout or "").strip()
-            if install_dir:
-                candidate = Path(install_dir) / "app" / "resources" / "codex.exe"
-                if candidate.is_file():
-                    if configured_path:
-                        LOG.warning("Configured Codex path expired, using installed Appx CLI")
-                    return str(candidate)
-        except (OSError, subprocess.SubprocessError):
-            pass
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidate = Path(local_app) / "Microsoft" / "WinGet" / "Links" / "agy.exe"
+        if candidate.is_file():
+            if configured_path:
+                LOG.warning("Configured Antigravity CLI path expired, using WinGet CLI")
+            return str(candidate)
     return None
 
 
-async def _launch(runtime, account, mode, launcher, notice, codex):
+async def _launch(runtime, account, mode, launcher, notice, agy=None, model=None):
     if not account or os.name != "nt":
         return
     if launcher is None:
@@ -133,9 +125,10 @@ async def _launch(runtime, account, mode, launcher, notice, codex):
            if key.upper() in {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
                               "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
                               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}}
-    codex = resolve_codex(codex)
-    if codex:
-        env["AUTO_EVOLUTION_CODEX_EXE"] = str(codex)
+    agy = resolve_agy(agy)
+    if agy:
+        env["AUTO_EVOLUTION_AGY_EXE"] = str(agy)
+    env["AUTO_EVOLUTION_MODEL"] = (model or DEFAULT_AGY_MODEL).strip() or DEFAULT_AGY_MODEL
     try:
         child = await asyncio.create_subprocess_exec(
             *args, cwd=str(launcher.parent.parent), env=env,

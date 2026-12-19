@@ -56,4 +56,4 @@ class LiveTriggerTests(unittest.IsolatedAsyncioTestCase):
                     launch.assert_not_awaited()
                     evolution.update(root, paused=False, triggered_at=NOW.timestamp())
                     await evolution.trigger_from_event(root, 1)
-                launch.assert_awaited_once_with(root, 1, "--on-idea", None, None, None)
+                launch.assert_awaited_once_with(root, 1, "--on-idea", None, None, None, None)

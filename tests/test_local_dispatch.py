@@ -11,9 +11,9 @@ class Dispatch(unittest.IsolatedAsyncioTestCase):
     def test_upgrade(self):
         exe = str(Path(__file__).resolve())
         with patch("shutil.which", return_value=exe):
-            self.assertEqual(auto_evolution.resolve_codex("removed.exe"), exe)
-        with patch("shutil.which", return_value=None):
-            self.assertIsNone(auto_evolution.resolve_codex("removed.exe"))
+            self.assertEqual(auto_evolution.resolve_agy("removed.exe"), exe)
+        with patch("shutil.which", return_value=None), patch.dict("os.environ", {"LOCALAPPDATA": ""}, clear=False):
+            self.assertIsNone(auto_evolution.resolve_agy("removed.exe"))
 
     async def test_voice_intent(self):
         ask = "Please reply by voice"

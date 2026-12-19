@@ -169,10 +169,10 @@ Celestial weather: `Sun weather`, `Moon weather`, `celestial weather:M78`, or `c
 
 From this checkout on Windows, run `python tools/autonomy_dev.py --version X.Y.Z`.
 The helper creates clean copies of the public autonomy and host repositories. It
-reads both quota groups before and after each Antigravity call. Claude Opus 5.5
-Medium writes the plan, and Gemini 4 Hydrogen High implements it. If Opus cannot
-produce a plan, development uses Antigravity's native Orchestrator (Neon with
-Hydrogen). Any Gemini execution requires the 30% quota floor. An invalid quota
+reads Antigravity quota before and after each call. All development, audit and
+optional final-review stages run exclusively on Antigravity's
+`gemini-helium-xhigh` model (Gemini Helium XHigh) and require the 30% Gemini
+quota floor. Codex CLI and Claude/GPT models are not used. An invalid quota
 report stops the task. The Windows process lock prevents overlapping jobs from
 this account. Quota readings can include outside activity.
 
@@ -183,7 +183,7 @@ import path. Only an approved, tested patch can be committed and pushed with its
 tag in one Git operation. Use
 `--hold-release` to archive a reviewed candidate without pushing.
 
-This command uses the authenticated Antigravity and Codex CLIs, Git credentials,
+This command uses the authenticated Antigravity CLI (`agy.exe`), Git credentials,
 Python test dependencies, and a running local NapCat connection to send an owner
 update. Set `--runtime` if the private runtime is outside the usual sibling folder.
 The optional `--notice-config` reads a local JSON file with the `language`,
@@ -197,13 +197,14 @@ receives aggregate counts and relationship tiers. The model may decline the
 ranked ideas and choose an intrinsic goal.
 
 Development runs both suites in clean checkouts before a separate Antigravity
-boundary audit. It may correct the candidate twice before that audit passes.
-Codex receives only the approved diff, brief motivation and test summary. An
-explicit Codex rejection allows one additional Antigravity repair and a second
-Codex decision. Each Antigravity call uses the same quota checks. Pass
-`--bot-account` to select which local account contributes signals when the
-database has multiple accounts. `--bootstrap-patch` starts from an inspected
-local patch for a controlled rehearsal.
+boundary audit on `gemini-helium-xhigh`. It may correct the candidate twice
+before that audit passes. Passing `--require-final-review` runs an additional
+stateless Antigravity `gemini-helium-xhigh` final review on only the approved
+diff, brief motivation and test summary; an explicit rejection allows one
+additional repair and a second final review. Each call uses the same Gemini
+quota checks. Pass `--bot-account` to select which local account contributes
+signals when the database has multiple accounts. `--bootstrap-patch` starts from
+an inspected local patch for a controlled rehearsal.
 
 Unpublished candidates are checkpointed before verification. Re-running the
 same version on the same autonomy base resumes the latest stopped checkpoint
@@ -211,9 +212,8 @@ and locks its selected topic. Start with `--fresh` to choose a new topic, or use
 `--resume-from-patch PATH` to select a particular checkpoint directory or patch.
 The pipeline reruns all checks on the resumed candidate.
 
-Opus availability is measured through the shared Claude/GPT quota group. The
-report records both groups, attempted models and successful model calls. It
-shows quota changes only within the same refresh window.
+The report records Gemini quota snapshots, attempted models and successful model
+calls. It shows quota changes only within the same refresh window.
 
 On the first identified NapCat connection after startup, the bot checks for an
 interrupted development job from a previous Windows boot. It can resume one
@@ -225,5 +225,5 @@ after that process exits. This recovery uses no scheduled task.
 The exact owner can use `pause automatic evolution` and `resume automatic evolution`
 in private chat. A running task observes pause before its next model or
 publication step. Optional local settings are `AUTO_EVOLUTION_RUNNER`,
-`AUTO_EVOLUTION_CODEX_EXE` and `AUTO_EVOLUTION_NOTICE_CONFIG` for explicit launcher,
-Codex and notification configuration paths.
+`AUTO_EVOLUTION_AGY_EXE`, `AUTO_EVOLUTION_MODEL` and `AUTO_EVOLUTION_NOTICE_CONFIG`
+for explicit launcher, Antigravity CLI, model and notification configuration paths.
