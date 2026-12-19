@@ -3076,7 +3076,8 @@ async def main():
             launcher=setting('AUTO_EVOLUTION_RUNNER') or None,
             notice=setting('AUTO_EVOLUTION_NOTICE_CONFIG'),
             agy=setting('AUTO_EVOLUTION_AGY_EXE') or None,
-            model=setting('AUTO_EVOLUTION_MODEL') or None))
+            model=setting('AUTO_EVOLUTION_MODEL') or None,
+            planner_model=setting('AUTO_EVOLUTION_PLANNER_MODEL') or None))
         return True
 
     if autonomy_bridge is not None:
@@ -3158,7 +3159,8 @@ async def main():
                                 launcher=setting('AUTO_EVOLUTION_RUNNER') or None,
                                 notice=setting('AUTO_EVOLUTION_NOTICE_CONFIG'),
                                 agy=setting('AUTO_EVOLUTION_AGY_EXE') or None,
-                                model=setting('AUTO_EVOLUTION_MODEL') or None))
+                                model=setting('AUTO_EVOLUTION_MODEL') or None,
+                                planner_model=setting('AUTO_EVOLUTION_PLANNER_MODEL') or None))
                     if data.get('post_type') == 'meta_event' or not ws.allows_event(data):
                         continue
                     if event_deduplicator.is_duplicate(data):

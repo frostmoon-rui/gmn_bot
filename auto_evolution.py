@@ -75,17 +75,18 @@ def command_action(message_type, actor, owner, text, aliases=()):
 
 
 DEFAULT_AGY_MODEL = "gemini-helium-xhigh"
+DEFAULT_AGY_PLANNER_MODEL = "gemini-4-neon-xhigh"
 
 
-async def recover_at_startup(runtime, account, launcher=None, notice=None, agy=None, model=None):
+async def recover_at_startup(runtime, account, launcher=None, notice=None, agy=None, model=None, planner_model=None):
     """Run one recovery scan after an authenticated account arrives from NapCat."""
-    await _launch(runtime, account, "--resume-interrupted", launcher, notice, agy, model)
+    await _launch(runtime, account, "--resume-interrupted", launcher, notice, agy, model, planner_model)
 
 
-async def trigger_from_event(runtime, account, launcher=None, notice=None, agy=None, model=None):
+async def trigger_from_event(runtime, account, launcher=None, notice=None, agy=None, model=None, planner_model=None):
     if not await asyncio.to_thread(configured, runtime) or (await asyncio.to_thread(state, runtime))[0]:
         return
-    await _launch(runtime, account, "--on-idea", launcher, notice, agy, model)
+    await _launch(runtime, account, "--on-idea", launcher, notice, agy, model, planner_model)
 
 
 def resolve_agy(configured_path=None):
@@ -107,7 +108,7 @@ def resolve_agy(configured_path=None):
     return None
 
 
-async def _launch(runtime, account, mode, launcher, notice, agy=None, model=None):
+async def _launch(runtime, account, mode, launcher, notice, agy=None, model=None, planner_model=None):
     if not account or os.name != "nt":
         return
     if launcher is None:
@@ -129,6 +130,7 @@ async def _launch(runtime, account, mode, launcher, notice, agy=None, model=None
     if agy:
         env["AUTO_EVOLUTION_AGY_EXE"] = str(agy)
     env["AUTO_EVOLUTION_MODEL"] = (model or DEFAULT_AGY_MODEL).strip() or DEFAULT_AGY_MODEL
+    env["AUTO_EVOLUTION_PLANNER_MODEL"] = (planner_model or DEFAULT_AGY_PLANNER_MODEL).strip() or DEFAULT_AGY_PLANNER_MODEL
     try:
         child = await asyncio.create_subprocess_exec(
             *args, cwd=str(launcher.parent.parent), env=env,

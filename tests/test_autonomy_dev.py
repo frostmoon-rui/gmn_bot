@@ -37,9 +37,17 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(autonomy_dev.Halt):
                 autonomy_dev.quota_snapshot(invalid)
 
-    def test_all_roles_use_gemini_helium_xhigh(self):
+    def test_neon_xhigh_drives_helium_xhigh_across_roles(self):
+        self.assertEqual(autonomy_dev.NEON, "gemini-4-neon-xhigh")
         self.assertEqual(autonomy_dev.HELIUM, "gemini-helium-xhigh")
-        for role in ("route", "planner", "executor", "auditor", "final_review"):
+        expected = {
+            "route": "gemini-4-neon-xhigh",
+            "planner": "gemini-4-neon-xhigh",
+            "executor": "gemini-helium-xhigh",
+            "auditor": "gemini-4-neon-xhigh",
+            "final_review": "gemini-4-neon-xhigh",
+        }
+        for role, wanted in expected.items():
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 run = root / "run"
@@ -49,8 +57,8 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                     result(quota(45, opus=0)), MODEL_OK, result(quota(43, opus=0)),
                 ]) as cli:
                     _, model = autonomy_dev.run_model(root, run, snapshots, role, {}, {}, root / "settings", role=role)
-                self.assertEqual(model, "gemini-helium-xhigh")
-                self.assertEqual(cli.call_args_list[1].args[0][2], "gemini-helium-xhigh")
+                self.assertEqual(model, wanted)
+                self.assertEqual(cli.call_args_list[1].args[0][2], wanted)
                 report = json.loads((root / "usage_report.json").read_text(encoding="utf-8"))
                 self.assertEqual(report["groups"]["Gemini Models"]["net_change_points"], -2)
 
@@ -92,7 +100,7 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                     autonomy_dev.run_model(root, run, [], "repair", {}, {}, root / "settings")
             self.assertEqual(cli.call_count, 3)
 
-    def test_final_review_uses_antigravity_helium_xhigh_not_codex(self):
+    def test_final_review_uses_antigravity_neon_xhigh_not_codex(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             archive = root / "final"
@@ -101,10 +109,10 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 result(quota(50)), review_ok, result(quota(49)),
             ]) as cli:
                 autonomy_dev.final_review(root, archive, [], "diff --git a/x b/x\n", {"rationale": "Fix"})
-            self.assertEqual(cli.call_args_list[1].args[0][2], "gemini-helium-xhigh")
+            self.assertEqual(cli.call_args_list[1].args[0][2], "gemini-4-neon-xhigh")
             saved = json.loads((archive / "final_decision.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["decision"], "approve")
-            self.assertEqual(saved["model"], "gemini-helium-xhigh")
+            self.assertEqual(saved["model"], "gemini-4-neon-xhigh")
 
     def test_second_lock_is_rejected_and_released(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -255,20 +263,35 @@ class AutonomyDevelopmentTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(args.version, "0.3.4")
 
-    def test_gemini_executor_runs_without_separate_planner_call_and_sends_every_wish(self):
+    def test_neon_planner_guides_helium_executor_and_handles_missing_plan(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = {"src/example.py": "VALUE = 1"}
+            plan_ok = {"structured_output": {"plan": "Step 1: edit src/example.py cleanly."}, "conversation_id": "conv-1"}
             ready = {"structured_output": {"title": "Example", "rationale": "Fix", "acceptance": "Test",
                                            "self_review": "Checked", "desire_key": "", "qq_summary": "Updated"}}
             wishes = [{"key": f"wish-{n}", "score": 2} for n in range(8)]
-            with patch.object(autonomy_dev, "run_model", return_value=(ready, autonomy_dev.HELIUM)) as models:
+            with patch.object(autonomy_dev, "run_model", side_effect=[
+                (plan_ok, autonomy_dev.NEON), (ready, autonomy_dev.HELIUM),
+            ]) as models:
                 proposal = autonomy_dev.gemini(root, root / "development", [], source, "English", desires=wishes)
             self.assertEqual(proposal["title"], "Example")
-            self.assertEqual([call.kwargs["role"] for call in models.call_args_list], ["executor"])
+            self.assertEqual([call.kwargs["role"] for call in models.call_args_list], ["planner", "executor"])
+            self.assertIn("Neon XHigh implementation plan", models.call_args_list[1].args[4]["message"]["content"])
+            self.assertIn("Step 1: edit src/example.py cleanly.", models.call_args_list[1].args[4]["message"]["content"])
+            planner_saved = json.loads((root / "development/planner.json").read_text(encoding="utf-8"))
+            self.assertEqual(planner_saved["model"], "gemini-4-neon-xhigh")
             report = (root / "development/gemini_self_review.md").read_text(encoding="utf-8")
             self.assertIn(autonomy_dev.HELIUM, report)
-            self.assertIn("wish-7", models.call_args_list[0].args[4]["message"]["content"])
+            self.assertIn("wish-7", models.call_args_list[1].args[4]["message"]["content"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(autonomy_dev, "run_model", side_effect=[
+                (None, None), (ready, autonomy_dev.HELIUM),
+            ]) as models:
+                autonomy_dev.gemini(root, root / "development", [], source, "English", desires=wishes)
+            self.assertIn("No separate Neon XHigh plan", models.call_args_list[1].args[4]["message"]["content"])
 
     def test_planner_error_returns_none_and_executor_uses_helium_xhigh(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -281,7 +304,7 @@ class AutonomyDevelopmentTests(unittest.TestCase):
                 model_result = autonomy_dev.run_model(root, run, [], "planner", {}, {}, root / "settings",
                                                       role="planner")
             self.assertEqual(model_result, (None, None))
-            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.HELIUM)
+            self.assertEqual(cli.call_args_list[1].args[0][2], autonomy_dev.NEON)
             with patch.object(autonomy_dev, "command", side_effect=[
                 result(quota(45)), MODEL_OK, result(quota(44)),
             ]) as cli:

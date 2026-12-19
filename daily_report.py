@@ -258,6 +258,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
     agy_status = "unset"
     agy_cfg = _read_setting(root, "AUTO_EVOLUTION_AGY_EXE", "")
     evo_model = _read_setting(root, "AUTO_EVOLUTION_MODEL", "gemini-helium-xhigh") or "gemini-helium-xhigh"
+    evo_planner = _read_setting(root, "AUTO_EVOLUTION_PLANNER_MODEL", "gemini-4-neon-xhigh") or "gemini-4-neon-xhigh"
     try:
         from auto_evolution import resolve_agy
         agy_status = "ready" if resolve_agy(agy_cfg) else "unavailable"
@@ -307,7 +308,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         "",
         "[Autonomy & External Sources]",
         f"- Autonomy DB: profiles {dbs['profiles'] if dbs['profiles'] is not None else '?'} | reviews {dbs['reviews'] if dbs['reviews'] is not None else '?'} | desires {dbs['desires'] if dbs['desires'] is not None else '?'}",
-        f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Executor: Antigravity ({evo_model}, {agy_status})",
+        f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Executor: Antigravity ({evo_planner} -> {evo_model}, {agy_status})",
         f"- Decision model: {feedback['decision_model']} | Outreach outcomes: sent {feedback['sent']} / replied {feedback['replied']} / positive {feedback['positive']} / stopped {feedback['stopped']} / rolled_back {feedback['rolled_back']}",
         f"- Earthquake official: ok {logs['eq_official_ok']} / fail {logs['eq_official_fail']} | QQ Music: {logs['qq_music']}",
     ]

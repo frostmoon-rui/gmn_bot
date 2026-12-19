@@ -169,10 +169,11 @@ Celestial weather: `Sun weather`, `Moon weather`, `celestial weather:M78`, or `c
 
 From this checkout on Windows, run `python tools/autonomy_dev.py --version X.Y.Z`.
 The helper creates clean copies of the public autonomy and host repositories. It
-reads Antigravity quota before and after each call. All development, audit and
-optional final-review stages run exclusively on Antigravity's
-`gemini-helium-xhigh` model (Gemini Helium XHigh) and require the 30% Gemini
-quota floor. Codex CLI and Claude/GPT models are not used. An invalid quota
+reads Antigravity quota before and after each call. Antigravity's
+`gemini-4-neon-xhigh` (Gemini Neon XHigh) drives planning, boundary audits and
+optional final reviews, while `gemini-helium-xhigh` (Gemini Helium XHigh)
+executes implementation. All stages require the 30% Gemini quota floor. Codex
+CLI and Claude/GPT models are not used. An invalid quota report stops the task.
 report stops the task. The Windows process lock prevents overlapping jobs from
 this account. Quota readings can include outside activity.
 
@@ -197,9 +198,9 @@ receives aggregate counts and relationship tiers. The model may decline the
 ranked ideas and choose an intrinsic goal.
 
 Development runs both suites in clean checkouts before a separate Antigravity
-boundary audit on `gemini-helium-xhigh`. It may correct the candidate twice
+boundary audit on `gemini-4-neon-xhigh`. It may correct the candidate twice
 before that audit passes. Passing `--require-final-review` runs an additional
-stateless Antigravity `gemini-helium-xhigh` final review on only the approved
+stateless Antigravity `gemini-4-neon-xhigh` final review on only the approved
 diff, brief motivation and test summary; an explicit rejection allows one
 additional repair and a second final review. Each call uses the same Gemini
 quota checks. Pass `--bot-account` to select which local account contributes
@@ -225,5 +226,6 @@ after that process exits. This recovery uses no scheduled task.
 The exact owner can use `pause automatic evolution` and `resume automatic evolution`
 in private chat. A running task observes pause before its next model or
 publication step. Optional local settings are `AUTO_EVOLUTION_RUNNER`,
-`AUTO_EVOLUTION_AGY_EXE`, `AUTO_EVOLUTION_MODEL` and `AUTO_EVOLUTION_NOTICE_CONFIG`
-for explicit launcher, Antigravity CLI, model and notification configuration paths.
+`AUTO_EVOLUTION_AGY_EXE`, `AUTO_EVOLUTION_PLANNER_MODEL`, `AUTO_EVOLUTION_MODEL`
+and `AUTO_EVOLUTION_NOTICE_CONFIG` for explicit launcher, Antigravity CLI,
+driver model, executor model and notification configuration paths.

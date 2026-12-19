@@ -28,9 +28,10 @@ LOCAL = Path(os.environ["LOCALAPPDATA"])
 DATA = LOCAL / "GMN" / "autonomy_dev_logs"
 AGY = Path(os.environ.get("AUTO_EVOLUTION_AGY_EXE") or (LOCAL / "Microsoft/WinGet/Links/agy.exe"))
 HELIUM = "gemini-helium-xhigh"
+NEON = "gemini-4-neon-xhigh"
 GEMINI_GROUP = "Gemini Models"
 CLAUDE_GPT_GROUP = "Claude and GPT models"
-MODEL_GROUPS = {HELIUM: GEMINI_GROUP}
+MODEL_GROUPS = {HELIUM: GEMINI_GROUP, NEON: GEMINI_GROUP}
 REMOTE = "https://github.com/frostmoon-rui/gmn_bot_autonomy.git"
 FLOOR = 30
 
@@ -40,6 +41,13 @@ def active_model():
     if configured and configured.lower().startswith("gemini-") and "codex" not in configured.lower():
         return configured
     return HELIUM
+
+
+def driver_model():
+    configured = os.environ.get("AUTO_EVOLUTION_PLANNER_MODEL", "").strip()
+    if configured and configured.lower().startswith("gemini-") and "codex" not in configured.lower():
+        return configured
+    return NEON
 
 
 def agy_exe():
@@ -193,7 +201,7 @@ def quota_report(archive, snapshots):
     values = [row["groups"][GEMINI_GROUP]["Five Hour"] for row in snapshots if "groups" in row]
     groups = {
         GEMINI_GROUP: {
-            "requested_model": model,
+            "requested_model": f"{driver_model()} -> {model}",
             "initial": values[0] if values else None,
             "final": values[-1] if values else None,
             "net_change_points": values[-1]["remaining_percent"] - values[0]["remaining_percent"]
@@ -248,7 +256,7 @@ def rate_limited(result, response):
 def run_model(model_dir, archive, snapshots, attempt, frame, contract, settings, *, role="route", active=lambda: None):
     report = archive.parent
     row = gate(f"{attempt}_before", model_dir, report, snapshots)
-    model = active_model()
+    model = active_model() if role == "executor" else driver_model()
     if remaining(row, model) < FLOOR:
         row["error"] = "Gemini quota is below the 30% stop threshold."
         quota_report(report, snapshots)
@@ -407,6 +415,33 @@ def gemini(model_dir, archive, snapshots, source, summary_language, *,
     contract = REVIEW_SCHEMA if audit else PROPOSAL_SCHEMA
     archive.mkdir(parents=True, exist_ok=True)
     role = "auditor" if audit else "executor"
+    if not audit:
+        active()
+        planning = {
+            "event": "user", "message": {"content":
+                "Act as the Neon XHigh driver and architect. Give Helium XHigh a short, precise implementation "
+                "and test plan, without writing a patch or using tools. Follow any fixed topic. Output one JSON "
+                "field named plan. The proposed task and the public source follow.\n\n" + prompt}
+        }
+        plan, planner_model = run_model(model_dir, archive, snapshots, f"{attempt}_planner",
+                                        planning, schema(plan=STRING), settings, role="planner", active=active)
+        guidance = ""
+        if plan is not None:
+            try:
+                planner_text = plan.get("structured_output")
+                if not isinstance(planner_text, dict):
+                    planner_text = json.loads(plan["response"])
+                guidance = planner_text["plan"]
+                if not isinstance(guidance, str) or not guidance.strip():
+                    raise ValueError("Missing implementation plan")
+            except (ValueError, KeyError, TypeError):
+                guidance = ""
+            if guidance:
+                save(archive / "planner.json",
+                     {"model": planner_model, "conversation": plan.get("conversation_id"), "plan": guidance})
+                prompt += "\n\nNeon XHigh implementation plan (advice, follow the original constraints):\n" + guidance[:6000]
+        if plan is None or not guidance:
+            prompt += "\n\nNo separate Neon XHigh plan is available. Plan and select the task yourself before proposing edits."
     active()
     frame = {"event": "user", "message": {"content": prompt}}
     response, model = run_model(model_dir, archive, snapshots, attempt, frame, contract, settings,
@@ -864,7 +899,7 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
                 return notice["unknown"]
             return " → ".join(f"{value['remaining_percent']}%" for value in values)
         names = ", ".join(report.get("models_used") or report.get("models_attempted") or []) or notice["unknown"]
-        usage = f"{names} | Gemini Helium XHigh: {summarize(GEMINI_GROUP)}"
+        usage = f"{names} | Gemini (Neon XHigh / Helium XHigh): {summarize(GEMINI_GROUP)}"
         audits = sorted(archive.glob("*/audit.json"), key=lambda path: path.stat().st_mtime_ns)
         reviews = list(archive.glob("final_review_*/final_timing.json"))
         state = json.loads(audits[-1].read_text(encoding="utf-8"))["decision"] if audits else "pending"
@@ -984,9 +1019,9 @@ def recover_interrupted(args, notice):
 
 DEFAULT_NOTICE = {
     "language": "English",
-    "review": "Antigravity audit (Gemini Helium XHigh): {gemini}. Final review: {final}.",
-    "no_proposal": "Gemini Helium XHigh did not return a proposal.",
-    "released": "Antigravity (Gemini Helium XHigh) approved and both regression suites passed. Released v{version} ({commit}).",
+    "review": "Antigravity audit (Neon XHigh): {gemini}. Final review (Neon XHigh): {final}.",
+    "no_proposal": "Helium XHigh did not return a proposal.",
+    "released": "Neon XHigh approved Helium XHigh's patch and both regression suites passed. Released v{version} ({commit}).",
     "stopped": "Stopped at {stage}. See the archived findings and test results.",
     "unknown": "unavailable",
     "format": "Autonomy development update\n{summary}\n{outcome}\nFive-hour quota {usage}\nArchive {archive}",
@@ -1031,11 +1066,12 @@ def automatic_check(args, archive, notice):
                 result["reason"] = offline
                 return 0
             quota = gate("automatic_preflight", root, archive, snapshots)
-            selected_model = active_model()
-            helium_ready = remaining(quota, selected_model) >= FLOOR
-            models = [selected_model] if helium_ready else []
+            executor_model = active_model()
+            planner_model = driver_model()
+            gemini_ready = remaining(quota, executor_model) >= FLOOR
+            models = [planner_model, executor_model] if gemini_ready else []
             result.update(models=models, quota=quota["groups"],
-                          reason=auto_evolution.decision(**flags, quota=helium_ready))
+                          reason=auto_evolution.decision(**flags, quota=gemini_ready))
             if result["reason"] != "eligible" or args.dry_run:
                 return 0
             # A private pause can arrive while the quota request is in flight.
@@ -1074,7 +1110,7 @@ def main():
     mode.add_argument("--dry-run", action="store_true", help="Inspect automatic gates without starting development")
     parser.add_argument("--hold-release", action="store_true")
     parser.add_argument("--require-final-review", action="store_true",
-                        help="Run optional Antigravity Gemini Helium XHigh final review before publication")
+                        help="Run optional Antigravity Neon XHigh final review before publication")
     parser.add_argument("--notice-config", type=Path)
     args = parser.parse_args()
     if args.fresh or args.bootstrap_patch:
