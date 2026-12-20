@@ -93,18 +93,22 @@ async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=
     if not reserve_voice(kind, target, text, request, mood=mood, outreach=explicit):
         return None
     try:
-        path, _ = await asyncio.wait_for(synthesize_voice(text, mood=mood) if mood else synthesize_voice(text), timeout=5)
+        path, _ = await asyncio.wait_for(synthesize_voice(text, mood=mood) if mood else synthesize_voice(text), timeout=15)
         if not path:
+            print("[TTS unavailable]: empty synthesis result", kind, mood or emotion(text))
             return None
-    except Exception:
+    except Exception as exc:
+        print("[TTS unavailable]:", type(exc).__name__, kind, mood or emotion(text))
         return None
     try:
         if valid and not valid():
             return []
         receipt = await send_record(ws, kind, target, path)
+        print("[TTS sent]:", kind, mood or emotion(text))
         return [receipt] if receipt else []
-    except Exception:
+    except Exception as exc:
         # Delivery may have succeeded even if the acknowledgement was lost.
+        print("[TTS send failed]:", type(exc).__name__, kind)
         return []
     finally:
         try:
@@ -129,7 +133,8 @@ async def _synthesize_edge(text: str, out_path: Path, *, mood=None) -> bool:
         )
         await asyncio.wait_for(communicate.save(str(out_path)), timeout=20)
         return out_path.is_file() and out_path.stat().st_size > 256
-    except Exception:
+    except Exception as exc:
+        print("[Edge TTS error]:", type(exc).__name__)
         return False
 
 

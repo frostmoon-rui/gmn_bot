@@ -458,7 +458,7 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         features.b.save_json_data_async.assert_awaited_with('bot_preferences.json', features.prefs)
         for _ in range(30):
             self.assertIn(features.chime_threshold(20, 20), range(10, 21))
-            self.assertIn(features.chime_threshold(21, 20), range(10, 26))
+            self.assertIn(features.chime_threshold(21, 20), range(7, 21))
 
         self.scope['setting'] = lambda name, default='': '20' if name == 'MAIN_GROUP_ID' else default
         self.scope['group_trigger_targets'].update({20: 19, 21: 29})
@@ -468,8 +468,7 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
             event = self.event('the bot is annoying')
             event['group_id'] = group
             await self.scope['handle_message_event'](self.ws, event)
-            self.assertEqual(self.scope['group_trigger_targets'][group], cap)
-            self.assertEqual(features.chime_threshold(group, 20), cap)
+            self.assertIn(features.chime_threshold(group, 20), range(cap - 3, cap + 1))
 
     async def test_model_can_decline_a_passive_chime(self):
         from active_learning import ActiveLearning

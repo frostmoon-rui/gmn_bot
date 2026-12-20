@@ -41,12 +41,16 @@ async def tone(event, learner, plan, reply, request, passive):
             return "requested"
         scores = await assess(reply, criteria=_TONE)
         if not scores:
-            return None if passive or level else emotion(reply)
+            return None if level else emotion(reply)
         if _engine is None:
             _engine = Expression()
-        return _engine.choose((group, str(event["user_id"])), scores, passive=passive,
-                              warmth=plan.warmth, resistance=level)
-    except Exception:
+        chosen = _engine.choose((group, str(event["user_id"])), scores, passive=passive,
+                                warmth=plan.warmth, resistance=level)
+        if chosen:
+            print("[Group voice mood]:", chosen, "passive=", passive)
+        return chosen
+    except Exception as exc:
+        print("[Group voice check error]:", type(exc).__name__)
         return None
 
 

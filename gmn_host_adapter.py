@@ -142,7 +142,7 @@ class AutonomyBridge:
         if self.suspended or self.clock() < self.speech_retry_at:
             return None
         try:
-            async with asyncio.timeout(5.0 if passive else 1.6):
+            async with asyncio.timeout(6.5 if passive else 3.5):
                 plan = await self.adapter.prepare(
                     event, text, recent, passive=passive, addressed=addressed,
                     learn=self.learning_allowed(event, legacy))

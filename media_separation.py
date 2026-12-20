@@ -120,25 +120,51 @@ def public_address(value):
     return addr.is_global and not addr.is_multicast and not addr.is_reserved
 
 
+def _local_http_proxy(scheme):
+    from urllib.request import getproxies
+    proxies = getproxies()
+    raw = proxies.get(scheme) or proxies.get('https') or proxies.get('http')
+    if not raw:
+        return None
+    parsed = urlsplit(raw)
+    if (parsed.scheme != 'http' or not parsed.hostname or parsed.username or parsed.password
+            or parsed.hostname not in {'127.0.0.1', 'localhost', '::1'}):
+        return None
+    return parsed.hostname, parsed.port or 80
+
+
 def _doh_addresses(hostname):
     name = quote(hostname, safe='.-')
-    for record_type, code in (('A', 1), ('AAAA', 28)):
-        conn = http.client.HTTPConnection('cloudflare-dns.com', 443, timeout=5)
-        try:
-            conn.sock = ssl.create_default_context().wrap_socket(
-                socket.create_connection(('1.1.1.1', 443), timeout=5), server_hostname='cloudflare-dns.com',
-            )
-            conn.request('GET', f'/dns-query?name={name}&type={record_type}',
-                         headers={'Accept': 'application/dns-json'})
-            with conn.getresponse() as response:
-                if response.status != 200:
-                    break
-                payload = json.loads(response.read(16384))
-            addresses = tuple(answer['data'] for answer in payload.get('Answer', []) if answer.get('type') == code)
-            if addresses:
-                return addresses
-        finally:
-            conn.close()
+    proxy = _local_http_proxy('https')
+    providers = (
+        ('dns.google', '8.8.8.8', '/resolve'),
+        ('dns.alidns.com', '223.5.5.5', '/resolve'),
+        ('cloudflare-dns.com', '1.1.1.1', '/dns-query'),
+    )
+    for host, fallback_ip, endpoint in providers:
+        for record_type, code in (('A', 1), ('AAAA', 28)):
+            conn = (http.client.HTTPSConnection(proxy[0], proxy[1], timeout=6, context=ssl.create_default_context())
+                    if proxy else http.client.HTTPConnection(host, 443, timeout=5))
+            try:
+                if proxy:
+                    conn.set_tunnel(host, 443)
+                else:
+                    conn.sock = ssl.create_default_context().wrap_socket(
+                        socket.create_connection((fallback_ip, 443), timeout=5), server_hostname=host,
+                    )
+                conn.request('GET', f'{endpoint}?name={name}&type={record_type}',
+                             headers={'Accept': 'application/dns-json'})
+                with conn.getresponse() as response:
+                    if response.status != 200:
+                        break
+                    payload = json.loads(response.read(16384))
+                addresses = tuple(answer['data'] for answer in payload.get('Answer', []) if answer.get('type') == code)
+                if addresses:
+                    return addresses
+            except (OSError, http.client.HTTPException, ValueError):
+                break
+            finally:
+                conn.close()
     return ()
 
 
@@ -161,6 +187,15 @@ def _connect_public(url):
     target = quote(parts.path or '/', safe="/%:@!$&'()*+,;=-._~")
     if parts.query:
         target += '?' + quote(parts.query, safe="/%?:@!$&'()*+,;=-._~")
+    proxy = _local_http_proxy(parts.scheme)
+    if proxy and parts.scheme == 'https':
+        conn = http.client.HTTPSConnection(proxy[0], proxy[1], timeout=10, context=ssl.create_default_context())
+        try:
+            conn.set_tunnel(hostname, port)
+            conn.request('GET', target, headers={'User-Agent': 'GMN-Media/1.0', 'Accept-Encoding': 'identity'})
+            return conn, conn.getresponse()
+        except (OSError, http.client.HTTPException):
+            conn.close()
     for addr in addresses[:3]:
         conn = http.client.HTTPConnection(hostname, port, timeout=5)
         try:

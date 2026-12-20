@@ -2610,6 +2610,8 @@ async def handle_message_event(ws, data):
         autonomy_plan = await autonomy.prepare(data, cleaned_msg, (),
                                                passive=is_random_chime, addressed=addressed, legacy=learner)
         if autonomy_plan is not None and autonomy_plan.action == 'silence':
+            if is_random_chime:
+                print(f"[Group {group_id} random interjection skipped]: autonomy silence")
             return
         if autonomy_plan is not None and autonomy_plan.action == 'privacy':
             await extensions.send(ws, msg_type, group_id, user_id, autonomy.privacy_notice())
@@ -2724,6 +2726,7 @@ async def handle_message_event(ws, data):
             return
 
     if is_random_chime and "GMN_NO_INTERJECTION" in reply_raw:
+        print(f"[Group {group_id} random interjection skipped]: model declined")
         return
 
     if is_random_chime and not features.can_interject(data, learner):
@@ -2731,6 +2734,7 @@ async def handle_message_event(ws, data):
             from group_expression import refresh
             await refresh(features, data, learner, cleaned_msg, reply_raw)
         if not features.can_interject(data, learner):
+            print(f"[Group {group_id} random interjection skipped]: room changed or cooldown")
             return
 
     from bot_actions import parse_action, dispatch
@@ -2825,14 +2829,16 @@ async def handle_message_event(ws, data):
                                              and learner.attention.group_allowed(data))))
 
             if (not restrained and not has_explicit_notebook and not image_requested
-                    and not getattr(autonomy_plan, "transient", False)
-                    and getattr(autonomy_plan, "format_text", False)
                     and (is_random_chime or (is_talking_to_me and not current_turn["aside"]))
-                    and getattr(autonomy_plan, "warmth", None) is not None
+                    and (autonomy_plan is None or (not getattr(autonomy_plan, "transient", False)
+                                                   and getattr(autonomy_plan, "format_text", False)
+                                                   and getattr(autonomy_plan, "warmth", None) is not None))
+                    and autonomy is not None
                     and autonomy.learning_allowed(data, learner)):
+                from types import SimpleNamespace
                 from group_expression import tone
                 spoken = " ".join(voice_text.replace("[SPLIT]", " ").split())
-                mood = await tone(data, learner, autonomy_plan, spoken, cleaned_msg, is_random_chime)
+                mood = await tone(data, learner, autonomy_plan or SimpleNamespace(warmth=0), spoken, cleaned_msg, is_random_chime)
                 if mood in ("heated", "joy", "surprise", "requested") and current():
                     from tts_voice import emotional_reply
                     result = await emotional_reply(ws, "group", group_id, spoken, cleaned_msg,
@@ -3050,7 +3056,13 @@ async def main():
     async def deliver_candidate(ws, candidate, text):
         if isinstance(text, Path):
             from tts_voice import send_record
-            receipt = await send_record(ws, candidate.kind, candidate.target, text)
+            try:
+                receipt = await send_record(ws, candidate.kind, candidate.target, text)
+            finally:
+                try:
+                    text.unlink(missing_ok=True)
+                except OSError:
+                    pass
             if candidate.kind == 'private':
                 return receipt
         elif candidate.kind == 'private':

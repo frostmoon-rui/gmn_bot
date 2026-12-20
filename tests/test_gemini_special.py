@@ -16,7 +16,7 @@ class SpecialTests(unittest.IsolatedAsyncioTestCase):
             paid.assert_not_awaited()
             free.side_effect = gs.urllib.error.HTTPError("", 429, "quota", {}, None)
             await gs.decision_request({})
-            paid.assert_awaited_once_with({}, .15, 2)
+            paid.assert_awaited_once_with({}, .15, 4)
             keys["GEMINI_API_KEY"] = "backup"
             await gs.decision_request({})
             self.assertEqual(free.call_count, 2)

@@ -311,7 +311,7 @@ class Features:
 
     def chime_threshold(self, group, main_group):
         extra = self.prefs['groups'].get(str(group), {}).get('chime_extra', 0)
-        secondary = random.randint(5, 10) if str(group) != str(main_group) else 0
+        secondary = random.randint(2, 5) if str(group) != str(main_group) else 0
         return min(self.chime_cap(group, main_group), random.randint(5, 15) + secondary + extra)
 
     def mode(self, group):
@@ -325,7 +325,7 @@ class Features:
             return False
         now = time.monotonic()
         key = (str(group), feature)
-        interval = {'random': 300, 'repeat': 60, 'notice': 120}.get(feature, 300)
+        interval = {'random': 180, 'repeat': 60, 'notice': 120}.get(feature, 180)
         if now - self.last_passive.get(key, float('-inf')) < interval:
             return False
         if consume:

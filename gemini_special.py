@@ -57,7 +57,7 @@ async def decision_request(body, *, free_only=False):
     if free and free != paid:
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(request_json, "decisions", body, free, 2), 2.1)
+                asyncio.to_thread(request_json, "decisions", body, free, 4), 4.2)
         except urllib.error.HTTPError as exc:
             if exc.code not in (401, 403, 429, 500, 502, 503, 504):
                 raise
@@ -65,7 +65,7 @@ async def decision_request(body, *, free_only=False):
             pass
     if free_only:
         raise ConnectionError("Free Decision unavailable")
-    return await asyncio.wait_for(invoke(body, 0.15, 2), 2.2)
+    return await asyncio.wait_for(invoke(body, 0.15, 4), 4.5)
 
 
 async def assess(text, *, review=False, criteria=None):
@@ -91,7 +91,10 @@ async def assess(text, *, review=False, criteria=None):
 
 async def allow_chime(text):
     scores = await assess(text)
-    return scores is not None and (scores['quiet'] < .50 and scores['welcome'] >= .65)
+    allowed = scores is not None and (scores['quiet'] < .55 and scores['welcome'] >= .50)
+    if scores is not None:
+        print(f"[Decision chime]: welcome={scores['welcome']:.2f} quiet={scores['quiet']:.2f} -> {'allow' if allowed else 'skip'}")
+    return allowed
 
 
 async def review_hint(payload):
