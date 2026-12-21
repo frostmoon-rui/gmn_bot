@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from album_backup import album_folder, backup, daily_album_backup, short_hash
-from dress_album import photo_pr_body, submit_album
+from dress_album import inspect_input_risks, photo_pr_body, prepare_photo, submit_album, verify_clean_jpeg
+from io import BytesIO
+from PIL import Image
 
 
 class AlbumBackupTests(unittest.IsolatedAsyncioTestCase):
@@ -90,3 +92,112 @@ class DressTemplateTests(unittest.TestCase):
         template += "  * [ ] Extra upstream instruction\n"
         with self.assertRaisesRegex(RuntimeError, "unverified item"):
             photo_pr_body(api, "/repos/Cute-Dress/Dress", "main")
+
+    def test_verify_clean_jpeg_and_input_risk_stripping(self):
+        with TemporaryDirectory() as temp:
+            buf = BytesIO()
+            Image.new("RGB", (64, 64), (120, 140, 160)).save(buf, "JPEG", quality=88, optimize=True)
+            base_jpeg = buf.getvalue()
+            verify_clean_jpeg(base_jpeg)
+
+            def seg(marker, payload):
+                return bytes([0xFF, marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+            dirty = (
+                base_jpeg[:2]
+                + seg(0xE1, b"Exif\x00\x00dummy")
+                + seg(0xE2, b"MPF\x00dummy")
+                + seg(0xE5, b"CLOUD_WATER\x00PK\x03\x04dummy")
+                + seg(0xFE, b"comment")
+                + base_jpeg[2:]
+                + b"\x00\x00\x00\x18ftypmp42"
+            )
+            self.assertEqual(
+                set(inspect_input_risks(dirty)),
+                {"APP1:Exif", "APP2:MPF", "APP5", "COM", "trailing-data"},
+            )
+            with self.assertRaises(ValueError):
+                verify_clean_jpeg(dirty)
+            with self.assertRaises(ValueError):
+                verify_clean_jpeg(base_jpeg + b"\x00")
+            with self.assertRaises(ValueError):
+                verify_clean_jpeg(base_jpeg[:2] + seg(0xFE, b"x") + base_jpeg[2:])
+
+            dirty_path = Path(temp) / ("0" * 16 + ".jpg")
+            dirty_path.write_bytes(dirty)
+            cleaned = prepare_photo(dirty_path)
+            verify_clean_jpeg(cleaned)
+            self.assertEqual(inspect_input_risks(cleaned), [])
+
+    def test_submit_album_anonymizes_pr_title(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            tag = "a" * 16
+            album = root / f"PrivateAlbumName--{tag}"
+            album.mkdir()
+            photo_path = album / ("1" * 16 + ".jpg")
+            Image.new("RGB", (32, 32), (10, 20, 30)).save(photo_path, "JPEG")
+            calls = []
+
+            def fake_api(path, payload=None, method=None, missing=False):
+                calls.append((path, payload, method))
+                if path == "/user":
+                    return {"login": "tester"}
+                if path == "/repos/tester/Dress":
+                    return {"parent": {"full_name": "Cute-Dress/Dress"}}
+                if path == "/repos/Cute-Dress/Dress":
+                    return {"default_branch": "main"}
+                if path.startswith("/repos/Cute-Dress/Dress/contents/T/tester?"):
+                    return None
+                if path.startswith("/repos/Cute-Dress/Dress/pulls?state=open"):
+                    return []
+                if path.startswith("/repos/Cute-Dress/Dress/pulls?state=all"):
+                    return []
+                if path.startswith("/repos/Cute-Dress/Dress/contents/.github/PULL_REQUEST_TEMPLATE/images.md"):
+                    tpl = (
+                        "<!-- pr-type: images -->\n"
+                        "- [ ] Size / Images are under 1 MiB\n"
+                        "- [ ] Metadata/ High-sensitivity EXIF removed\n"
+                        "- [ ] Path / Folder under matching A-Z\n"
+                        "- [ ] Ownership / Images are original and not stolen from others\n"
+                    )
+                    return {"type": "file", "encoding": "base64", "content": base64.b64encode(tpl.encode()).decode()}
+                if path == "/repos/tester/Dress/git/ref/heads/gmn-album-dress-" + path.split("-")[-1]:
+                    return None
+                if "/git/ref/heads/" in path:
+                    return None if path.startswith("/repos/tester/Dress/") else {"object": {"sha": "abc"}}
+                if path == "/repos/tester/Dress/git/refs":
+                    return {}
+                if path.startswith("/repos/tester/Dress/contents/T/tester/"):
+                    return None if method is None else {}
+                if "/compare/" in path:
+                    return {"files": [{"filename": p} for p, _, m in calls if m == "PUT" for p in [p.split("/contents/")[1]]]}
+                if path == "/repos/Cute-Dress/Dress/pulls" and payload is not None:
+                    return {"number": 999}
+                raise AssertionError(f"Unexpected api call: {path} {method}")
+
+            import dress_album
+            from unittest.mock import MagicMock
+            def make_opener(*args, **kwargs):
+                op = MagicMock()
+                def fake_open(req, timeout=20):
+                    url = req.full_url.removeprefix("https://api.github.com")
+                    payload = json.loads(req.data.decode()) if req.data else None
+                    res = fake_api(url, payload, req.get_method())
+                    if res is None:
+                        from urllib.error import HTTPError
+                        raise HTTPError(req.full_url, 404, "Not Found", {}, BytesIO())
+                    resp = MagicMock()
+                    resp.__enter__.return_value = BytesIO(json.dumps(res).encode())
+                    return resp
+                op.open.side_effect = fake_open
+                return op
+
+            with patch.object(dress_album, "github_token", return_value="tok"), \
+                 patch.object(dress_album, "build_opener", side_effect=make_opener):
+                result = submit_album(root, tag, "tester", originals_album_tag=tag)
+            self.assertEqual(result, "submitted 1 photos in PR #999")
+            pr_call = [payload for path, payload, method in calls if path == "/repos/Cute-Dress/Dress/pulls" and payload]
+            self.assertEqual(len(pr_call), 1)
+            self.assertEqual(pr_call[0]["title"], "Add new outfit photo")
+            self.assertNotIn("PrivateAlbumName", pr_call[0]["title"])
