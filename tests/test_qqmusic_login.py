@@ -99,3 +99,37 @@ class QQMusicLoginNoticeTests(unittest.IsolatedAsyncioTestCase):
         probe.assert_called_once()
         group_reply.assert_not_awaited()
         socket.send.assert_not_awaited()
+
+    async def test_expiry_warning_notifies_once_and_clears_after_relogin(self):
+        import sqlite3
+        import time as _time
+        from datetime import datetime, timedelta, timezone
+        from music_capture import qqmusic_session_expiry
+
+        socket = SimpleNamespace(self_id=1, send=AsyncMock())
+        epoch = datetime(1601, 1, 1, tzinfo=timezone.utc)
+        def write_cookies(profile, exp_ts):
+            db = profile / 'Default' / 'Network' / 'Cookies'
+            db.parent.mkdir(parents=True, exist_ok=True)
+            micros = int((datetime.fromtimestamp(exp_ts, tz=timezone.utc) - epoch).total_seconds() * 1_000_000)
+            conn = sqlite3.connect(db)
+            conn.execute('CREATE TABLE IF NOT EXISTS cookies (host_key TEXT, name TEXT, expires_utc INTEGER)')
+            conn.execute('DELETE FROM cookies')
+            conn.execute('INSERT INTO cookies VALUES (?, ?, ?)', ('.qq.com', 'qqmusic_key', micros))
+            conn.commit()
+            conn.close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            soon = _time.time() + 6 * 3600
+            write_cookies(profile, soon)
+            with patch('music_capture.qqmusic_profile', return_value=profile), \
+                 patch('open_music.qqmusic_profile', return_value=profile):
+                self.assertAlmostEqual(qqmusic_session_expiry(), soon, delta=2)
+                worker = OpenMusic(None, None, None, qqmusic_browser=True, owner=4)
+                await worker._check_expiry_warning(socket)
+                await worker._check_expiry_warning(socket)
+                socket.send.assert_awaited_once()
+                write_cookies(profile, _time.time() + 48 * 3600)
+                await worker._check_expiry_warning(socket)
+                self.assertFalse((profile.parent / 'expiry-notified').exists())

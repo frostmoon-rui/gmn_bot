@@ -26,7 +26,7 @@ from media_separation import (
     normalize_audio, open_public_response,
 )
 from linked_audio import normalize_link_audio
-from music_capture import capture_qqmusic, check_qqmusic_login, detect_recording, qqmusic_profile, qqmusic_track_id
+from music_capture import capture_qqmusic, check_qqmusic_login, detect_recording, qqmusic_profile, qqmusic_session_expiry, qqmusic_track_id
 
 
 LICENSES = {
@@ -56,6 +56,7 @@ MESSAGES = {
     'kugou': 'Kugou',
     'apple_music': 'Apple Music',
     'qqmusic_signed_out': 'QQ Music has signed out. Please sign back in using the Bot’s dedicated Chromium window.',
+    'qqmusic_expiring': 'QQ Music login will expire in about {hours} hours. Please refresh it in the Bot’s dedicated Chromium window.',
     'release_page': 'This Apple Music release page does not provide a full downloadable audio file.',
     'expired': 'Search for a track first, then use /get track with a number from the results.',
     'busy': 'The music worker is busy. Please try again shortly.',
@@ -800,6 +801,8 @@ class OpenMusic:
             print('[QQ Music session]:', status)
             if status == 'signed_in':
                 self._qqmusic_login_recovered()
+                await self._check_expiry_warning(ws)
+                return
             if status != 'signed_out' or self._qqmusic_notified:
                 return
             profile = qqmusic_profile()
@@ -825,6 +828,59 @@ class OpenMusic:
                     marker.touch()
                 except OSError:
                     print('[QQ Music session]: Could not save the login notice marker')
+
+    async def _check_expiry_warning(self, ws, *, warn_before=12 * 3600):
+        expiry = await asyncio.to_thread(qqmusic_session_expiry)
+        if expiry is None:
+            return
+        remaining = expiry - time.time()
+        profile = qqmusic_profile()
+        marker = profile.parent / 'expiry-notified' if profile else None
+        if remaining > warn_before:
+            if marker:
+                try:
+                    marker.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return
+        if remaining <= 0:
+            return
+        stamp = str(int(expiry))
+        if marker and marker.is_file():
+            try:
+                if marker.read_text(encoding='utf-8').strip() == stamp:
+                    return
+            except OSError:
+                pass
+        hours = max(1, round(remaining / 3600))
+        template = self.messages.get('qqmusic_expiring', MESSAGES['qqmusic_expiring'])
+        try:
+            receipt = await ws.send(json.dumps({'action': 'send_private_msg', 'params': {
+                'user_id': self.owner,
+                'message': [{'type': 'text', 'data': {'text': template.format(hours=hours)}}],
+            }}), receipt_timeout=10)
+            if isinstance(receipt, dict) and receipt.get('suppressed'):
+                return
+        except TimeoutError:
+            print('[QQ Music expiry notice]: Delivery receipt timed out')
+        except Exception as error:
+            print('[QQ Music expiry notice failed]:', type(error).__name__)
+            return
+        if marker:
+            try:
+                marker.write_text(stamp, encoding='utf-8')
+            except OSError:
+                pass
+
+    async def keepalive_loop(self, ws, *, interval=6 * 3600):
+        """Periodically refresh QQ Music cookies and alert before expiry or logout."""
+        if not self.qqmusic_browser or not self.owner or self.owner == getattr(ws, 'self_id', None):
+            return
+        while not getattr(ws, 'closed', False):
+            await asyncio.sleep(interval)
+            if getattr(ws, 'closed', False):
+                return
+            await self.check_browser_login(ws)
 
     @staticmethod
     def _session_key(event):
