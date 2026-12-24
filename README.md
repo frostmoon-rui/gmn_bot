@@ -137,7 +137,7 @@ Use `website screenshot:friends en dark`, `recommended links`, or `friend applic
 
 ## Acknowledgments
 
-- [CacheTide](https://github.com/CacheTide/cachetide.github.io): blog design references and public food map locations. Original content belongs to its authors.
+- [CacheTide](https://github.com/CacheTide/cachetide.github.io): public food map locations. Original content belongs to its authors.
 - NapCat / OneBot, Amap, Google, and the model and weather service providers.
 
 The project has not adopted a single open-source license. Third-party material remains subject to its own terms; public access does not grant unrestricted republication rights.

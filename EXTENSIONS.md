@@ -29,7 +29,7 @@ Mention the bot in groups; enter commands directly in private chat. Use `cat hel
 - `set location:country city`: bind your own region. A province alone uses its capital as a reference while retaining your original record. Only a superadmin can bind another person's location.
 - `weather today` / `weather tomorrow`: query your bound region without disclosing the place name in the report. Missing data is identified rather than invented.
 - `remind me 10 minutes rest` / `remind me tomorrow 08:30 go out`: create a personal reminder in the original chat, using Beijing time. Use `my reminders` and `cancel reminder ID` to manage it.
-- `call me CacheTide` / `use they/them for me` / `identity settings:gender identity|pronouns|preferred name`: explicitly record your preferences. Use `view my identity` and `clear my identity` to inspect or clear them.
+- `call me Alex` / `use they/them for me` / `identity settings:gender identity|pronouns|preferred name`: explicitly record your preferences. Use `view my identity` and `clear my identity` to inspect or clear them.
 - `comfort me` / `keep me company` / `grounding exercise` / `mental health support` / `first aid:situation`: respond without a model. These shortcuts do not add notebook records, forward requests for help, or contact other people. The chat platform may retain messages.
 - `bot status`: show uptime, preferred model, sticker count, and group mode without probing APIs.
 - `do not disturb on` / `do not disturb off`: pause or restore automatic weather and earthquake care. Direct queries and reminders you explicitly created remain available.

@@ -673,8 +673,8 @@ def release(repo, base, version, changed, patch, *, active=lambda: None, intent=
     if git(repo, "diff", "--cached", "--no-ext-diff", "--no-textconv") != patch:
         raise Halt("The staged diff differs from the approved patch.")
     git(repo, "diff", "--cached", "--check")
-    email = git(repo, "log", "-1", "--format=%ae").strip()
-    git(repo, "-c", "user.name=CacheTide", "-c", f"user.email={email}", "commit", "-m",
+    email = "frostmoon-rui@users.noreply.github.com"
+    git(repo, "-c", "user.name=frostmoon-rui", "-c", f"user.email={email}", "commit", "-m",
         f"Release autonomy {version}")
     commit = git(repo, "rev-parse", "HEAD").strip()
     git(repo, "tag", f"v{version}")

@@ -1,6 +1,6 @@
 # Model information · 2026-11-19
 
-Maintained by CacheTide. Discovery is separate from successful generation; keys, quotas and paid access remain unchanged.
+Discovery is separate from successful generation; keys, quotas and paid access remain unchanged.
 
 | Provider | Current model information | Account text candidates refreshed |
 | --- | --- | ---: |
