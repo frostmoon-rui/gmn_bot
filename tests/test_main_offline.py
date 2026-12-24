@@ -84,6 +84,19 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
             await ws.send(json.dumps({'text': text}))
         self.scope['send_multiline_messages'] = multiline
 
+    async def test_private_image_only_sticker_reaches_vision(self):
+        event = self.event('[CQ:image,file=sample.jpg,sub_type=1,url=https://example.invalid/sticker.jpg]')
+        event['message_type'] = 'private'
+        event.pop('group_id')
+        self.scope.update(download_image_as_bytes=AsyncMock(return_value=(b'pixels', 'image/jpeg')),
+                          describe_image_via_ai=AsyncMock(return_value='Hug back!'),
+                          save_stolen_emoji_async=AsyncMock(), call_gemini_with_history=AsyncMock())
+        await self.scope['handle_message_event'](self.ws, event)
+        self.scope['describe_image_via_ai'].assert_awaited_once()
+        self.scope['call_gemini_with_history'].assert_not_awaited()
+        self.scope['save_stolen_emoji_async'].assert_not_awaited()
+        self.assertEqual(self.sent[-1]['text'], 'Hug back!')
+
     def test_echoed_system_tags_never_write_state(self):
         save = Mock()
         self.scope.update(admins=SimpleNamespace(phrasing=lambda text, user: text),

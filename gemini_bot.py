@@ -2535,6 +2535,12 @@ async def handle_message_event(ws, data):
         (all_img_segments or '[CQ:image' in raw_msg or '[CQ:image' in reply_raw_msg) and re.search(
         r'(?i)(?:ocr|extract text|transcribe|verify carefully|double.check|recogniz|identif|describe|image|photo|picture|'
         r'what.*(?:this|mean)|read.*(?:this|text)|translate)', cleaned_msg))
+    from vision_answer import social_image_prompt
+    picture_prompt = social_image_prompt(
+        addressed=will_trigger and addressed and not has_explicit_notebook,
+        attached=bool(direct_img_segments), quoted=is_reply_img, caption=cleaned_msg,
+        explicit=image_requested, language=getattr(features, "language", "en"))
+    image_requested = image_requested or bool(picture_prompt)
     image_downloaded = False
     image_too_large = False
 
@@ -2546,7 +2552,7 @@ async def handle_message_event(ws, data):
     if all_img_urls:
         # Scan eligible images for passive collection; explicit conversations can request recognition.
         should_recognize_images = image_requested
-        should_collect_images = True
+        should_collect_images = msg_type != "private"
         if should_recognize_images or should_collect_images:
             for segment in all_img_segments[:3]:
                 img_url = segment["url"]
@@ -2625,9 +2631,13 @@ async def handle_message_event(ws, data):
                 providers = getattr(getattr(getattr(autonomy, "adapter", None), "runtime", None), "capabilities", {})
                 if isinstance(providers, dict) and callable(providers.get("vision")):
                     vision = providers["vision"]
-            from vision_answer import ask
-            result = await ask(vision, requested_pictures, cleaned_msg,
-                               (data.get("self_id"), msg_type, group_id, user_id))
+            from vision_answer import ask, social_image_reply
+            scope = (data.get("self_id"), msg_type, group_id, user_id)
+            if picture_prompt:
+                print("[Social vision]", msg_type, len(requested_pictures))
+                result = await social_image_reply(vision, requested_pictures, picture_prompt, scope)
+            else:
+                result = await ask(vision, requested_pictures, cleaned_msg, scope)
             if result:
                 await extensions.send(ws, msg_type, group_id, user_id, result)
                 return
