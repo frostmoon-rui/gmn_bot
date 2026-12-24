@@ -1,5 +1,7 @@
 # Lucky Cat · gmn_bot
 
+[Raspberry Pi Linux deployment](https://github.com/frostmoon-rui/raspberry-pi-linux) · Pinned checkouts, service setup and health checks for running alongside the CM4 Xiaomi Home / Google Home bridge.
+
 ![Lucky Cat — QQ chat, weather, and a food atlas](docs/project-cover.svg)
 
 A local QQ cat companion with chat, stickers, weather, research, maps, music requests, and audio separation.
