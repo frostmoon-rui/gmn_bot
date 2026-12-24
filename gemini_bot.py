@@ -3166,7 +3166,6 @@ async def main():
                         if ws.self_id and not recovery_checked:
                             recovery_checked = True
                             extensions.spawn(open_music.check_browser_login(ws))
-                            extensions.spawn(open_music.keepalive_loop(ws))
                             extensions.spawn(auto_evolution.recover_at_startup(
                                 Path(__file__).resolve().parent, ws.self_id,
                                 launcher=setting('AUTO_EVOLUTION_RUNNER') or None,

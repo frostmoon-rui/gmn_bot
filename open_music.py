@@ -776,6 +776,7 @@ class OpenMusic:
         self.official = official
         self.qqmusic_browser = qqmusic_browser
         self.owner = owner
+        self._renew_after = 0.0
         self._qqmusic_check = asyncio.Lock()
         self._qqmusic_notified = False
         self.preview_cache = {}
@@ -797,7 +798,7 @@ class OpenMusic:
         if self._qqmusic_check.locked():
             return
         async with self._qqmusic_check:
-            status = await asyncio.to_thread(check_qqmusic_login)
+            status = await asyncio.to_thread(check_qqmusic_login, getattr(ws, "self_id", None))
             print('[QQ Music session]:', status)
             if status == 'signed_in':
                 self._qqmusic_login_recovered()
@@ -871,16 +872,6 @@ class OpenMusic:
                 marker.write_text(stamp, encoding='utf-8')
             except OSError:
                 pass
-
-    async def keepalive_loop(self, ws, *, interval=6 * 3600):
-        """Periodically refresh QQ Music cookies and alert before expiry or logout."""
-        if not self.qqmusic_browser or not self.owner or self.owner == getattr(ws, 'self_id', None):
-            return
-        while not getattr(ws, 'closed', False):
-            await asyncio.sleep(interval)
-            if getattr(ws, 'closed', False):
-                return
-            await self.check_browser_login(ws)
 
     @staticmethod
     def _session_key(event):
@@ -1318,6 +1309,11 @@ class OpenMusic:
                     )
                     if self.owner:
                         self._qqmusic_login_recovered()
+                        if time.monotonic() >= self._renew_after:
+                            self._renew_after = time.monotonic() + 900
+                            expiry = await asyncio.to_thread(qqmusic_session_expiry)
+                            if expiry and expiry <= time.time() + 12 * 3600:
+                                self.spawn(self.check_browser_login(ws))
                 elif platform_release:
                     mp3, parts = await asyncio.to_thread(prepare_platform, platform_release, self.ffmpeg, workspace,
                                                          file_only=file_only)

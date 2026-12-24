@@ -192,7 +192,70 @@ def qqmusic_session_expiry():
         return None
 
 
-def check_qqmusic_login():
+def _quick_login(page, expected):
+    # Only the official account tile for the connected Bot. Never choose by position.
+    account = str(expected or '')
+    if not re.fullmatch(r'[1-9][0-9]{4,11}', account):
+        return False
+    for frame in page.frames:
+        url = urlsplit(frame.url)
+        if url.scheme != 'https' or url.hostname not in {
+            'graph.qq.com', 'xui.ptlogin2.qq.com', 'ssl.ptlogin2.qq.com'
+        }:
+            continue
+        tile = frame.locator(
+            f'#qlogin_list a[uin="{account}"]:visible, '
+            f'#qlogin_list a[data-uin="{account}"]:visible, '
+            f'.quick-login-panel [data-uin="{account}"]:visible'
+        )
+        if tile.count() == 1:
+            tile.click(timeout=1500)
+            return True
+    return False
+
+
+def _login_panel(page):
+    if not QQ_PLAYER_URL.fullmatch(page.url):
+        return
+    login = page.locator('.mod_player_login').get_by_text(QQ_LOGIN_LABEL).filter(visible=True)
+    if login.count() == 1:
+        login.click(timeout=2000)
+
+
+def _recover_login(page, context, expected):
+    status = _player_login_status(page, context)
+    if status == 'unknown':
+        return status
+    if status == 'signed_in':
+        now = time.time()
+        def expiry():
+            return min((c['expires'] for c in context.cookies([QQ_PLAYER_PAGE])
+                        if c['name'] in {'qm_keyst', 'qqmusic_key', 'psrf_access_token_expiresAt'}
+                        and c.get('expires', 0) > 0), default=None)
+        before = expiry()
+        if before is None or before > now + 12 * 3600:
+            return status
+        # Give the official homepage a chance to renew the session server-side.
+        response = page.goto('https://y.qq.com/', wait_until='domcontentloaded', timeout=9000)
+        if not response or not response.ok:
+            return 'unknown'
+        page.wait_for_timeout(2500)
+        status = _player_login_status(page, context)
+        after = expiry()
+        if status == 'signed_in':
+            print('[QQ Music renewal]:', 'extended' if after and after > before else 'not extended')
+    if status != 'signed_out' or not expected:
+        return status
+    _login_panel(page)
+    for _ in range(6):
+        page.wait_for_timeout(500)
+        if _quick_login(page, expected):
+            page.wait_for_timeout(2500)
+            break
+    return _player_login_status(page, context)
+
+
+def check_qqmusic_login(expected=None):
     """Check the dedicated profile without altering stored credentials or starting playback."""
     profile = qqmusic_profile()
     if not profile or not (profile / 'Local State').is_file() or not BROWSER_SLOT.acquire(blocking=False):
@@ -206,7 +269,7 @@ def check_qqmusic_login():
                 args=['--disable-background-networking'],
             )
             try:
-                return _player_login_status(context.pages[0], context)
+                return _recover_login(context.pages[0], context, expected)
             finally:
                 context.close()
     except Exception as error:
@@ -429,6 +492,11 @@ if __name__ == '__main__':
             profile, channel='chromium', headless=False, locale='zh-CN', timeout=15000,
             args=['--disable-background-networking', '--no-first-run'],
         )
-        context.pages[0].goto('https://y.qq.com/', wait_until='domcontentloaded', timeout=20000)
+        page = context.pages[0]
+        try:
+            if _player_login_status(page, context) == 'signed_out':
+                _login_panel(page)
+        except Exception:
+            print('Open the login panel manually if needed.')
         print('Sign in to QQ Music, then close the dedicated browser window.', flush=True)
         context.wait_for_event('close', timeout=0)
