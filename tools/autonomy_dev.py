@@ -322,6 +322,15 @@ class Rejected(Halt):
     """An explicit independent review rejection."""
 
 
+def job_snapshot(args, database):
+    if getattr(args, "queue_claim", None):
+        from evolution_queue import sanitize
+        from gmn_autonomy.infra.desires import TOPICS
+        return [dict(row, title=TOPICS[row["key"]], signals=[])
+                for row in sanitize(args.queue_rows)], None
+    return desire_snapshot(database, args.bot_account)
+
+
 def desire_snapshot(database, catalog_source):
     """Read aggregated signals with the public ranking implementation."""
     if not database.is_file():
@@ -796,6 +805,10 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
     snapshots = [] if snapshots is None else snapshots
 
     def active():
+        if getattr(args, "queue_claim", None):
+            from evolution_queue import exchange
+            if not exchange(lambda q: not q["paused"] and q["claim"] == args.queue_claim):
+                raise Halt("Remote development paused or claim no longer current.")
         if getattr(args, "resume_interrupted", False) and auto_evolution.state(args.runtime)[0]:
             raise Halt("Startup recovery is paused.")
         if getattr(args, "auto", False):
@@ -821,7 +834,7 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
                 if refs != [f"{base}\trefs/heads/main"]:
                     raise Halt("Update the autonomy checkout or choose an unused release version.")
                 database = args.runtime / "autonomy.local.sqlite3"
-                desires, account = desire_snapshot(database, args.bot_account)
+                desires, account = job_snapshot(args, database)
                 save(archive / "ranked_desires.json", desires)
                 stage = "development"
                 if args.bootstrap_patch is not None and not args.bootstrap_patch.is_file():
@@ -858,6 +871,12 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
                                 proposal=proposal, feedback=str(error), cycle="final_repair", active=active)
                             message = str(proposal["qq_summary"]).strip()[:220]
                 write(archive / "changes.patch", patch)
+                if getattr(args, "queue_claim", None):
+                    active()
+                    if not args.require_final_review:
+                        raise Halt("Queue work requires an independent review.")
+                    durable_record(archive / "reviewed.json", {"base": base, "topic": topic})
+                    return 0
                 stage = "publication"
                 active()
                 commit = release(repo, base, args.version, changed, patch, active=active,
@@ -914,6 +933,8 @@ def run(args, archive, notice, *, lock_held=False, snapshots=None):
         update = notice["format"].format(summary=message, outcome=outcome + "\n" + result_summary,
                                          usage=usage or notice["unknown"], archive=archive)
         write(archive / "qq_update.txt", update)
+        if getattr(args, "queue_claim", None):
+            return 1
         receipt = send_once(args.runtime, archive, update)
         if receipt["status"] != "ok":
             succeeded = False
@@ -1042,7 +1063,7 @@ def automatic_check(args, archive, notice):
                 result["reason"] = "paused" if paused else "disabled"
                 return 0
             database = args.runtime / "autonomy.local.sqlite3"
-            desires, account = desire_snapshot(database, args.bot_account)
+            desires, account = job_snapshot(args, database)
             score = desires[0]["score"] if desires else None
             result.update(configured=configured, score=score, minimum_score=auto_evolution.MIN_SCORE)
             root = Path(tmp)

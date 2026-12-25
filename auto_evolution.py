@@ -15,6 +15,10 @@ MIN_SCORE = 2.0
 LOG = logging.getLogger(__name__)
 
 
+def queue_enabled():
+    return bool(os.environ.get("GMN_QUEUE_SSH"))
+
+
 def development_due(previous, score):
     """Trigger on new qualifying evidence, then only on doubling bands."""
     if score < MIN_SCORE or score <= previous:
@@ -109,6 +113,14 @@ def resolve_agy(configured_path=None):
 
 
 async def _launch(runtime, account, mode, launcher, notice, agy=None, model=None, planner_model=None):
+    if account and queue_enabled():
+        try:
+            from evolution_queue import publish
+            total = await asyncio.to_thread(publish, runtime, account)
+            print(f"[GitHub queue] Synchronized {total} wishes", flush=True)
+        except Exception as exc:
+            LOG.warning("GitHub queue unavailable (%s)", type(exc).__name__)
+        return
     if not account or os.name != "nt":
         return
     if launcher is None:

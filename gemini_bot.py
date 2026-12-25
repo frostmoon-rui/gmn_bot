@@ -1954,7 +1954,9 @@ async def handle_message_event(ws, data):
     if action is not None:
         try:
             await asyncio.to_thread(auto_evolution.update, Path(__file__).resolve().parent, paused=action)
-            reply = 'Automatic evolution paused. Active jobs stop before the next stage.' if action else 'Automatic evolution resumed. The daily window and gates still apply.'
+            if getattr(ws, "self_id", None) and auto_evolution.queue_enabled():
+                asyncio.create_task(auto_evolution.recover_at_startup(Path(__file__).resolve().parent, ws.self_id))
+            reply = 'Automatic evolution paused. Active jobs stop before the next stage.' if action else 'Automatic evolution resumed. New signals and quota gates still apply.'
         except (OSError, sqlite3.Error):
             reply = 'Could not save the automatic evolution setting. Try again shortly.'
         await extensions.send(ws, msg_type, group_id, user_id, reply)

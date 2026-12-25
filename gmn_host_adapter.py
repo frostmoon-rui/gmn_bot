@@ -222,12 +222,14 @@ class AutonomyBridge:
         ranked = await asyncio.to_thread(store.ranked, account, time.time(), limit=None)
         scores = {idea['key']: idea['score'] for idea in ranked}
         previous = self.desire_scores[account]
-        from auto_evolution import development_due
-        if on_rank_change is not None and any(development_due(previous.get(key, 0), score)
-                                              for key, score in scores.items()):
+        from auto_evolution import development_due, queue_enabled
+        remote = queue_enabled()
+        changed = scores != previous if remote else any(
+            development_due(previous.get(key, 0), score) for key, score in scores.items())
+        if on_rank_change is not None and changed:
             if on_rank_change(account) is False:
-                # Keep the unaccepted score edge while the single runner is busy.
-                scores = {k: min(v, previous.get(k, 0)) for k, v in scores.items()}
+                # Retain removals and score decreases until the remote snapshot is accepted.
+                scores = previous if remote else {k: min(v, previous.get(k, 0)) for k, v in scores.items()}
         self.desire_scores[account] = scores
         seen = self.desire_baseline[account]
         for idea in ranked:
