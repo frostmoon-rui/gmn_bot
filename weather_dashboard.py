@@ -286,18 +286,21 @@ class Painter:
         bar_width=min(26 if daily else 20,(min(gaps) if gaps else 40)*.48)
         count=min(len(rows),len(rows) if daily else 7 if end-left>1000 else 4)
         candidates=sorted({round(i*(len(rows)-1)/max(1,count-1)) for i in range(count)})
-        labelled=[]
+        multiday=not daily and len({value.date() for value in times if value})>1
+        labelled={}
+        prev_x=None
+        prev_w=0.0
         for index in candidates:
-            if not labelled or positions[index]-positions[labelled[-1]]>(115 if daily else 155):
-                labelled.append(index)
-        for index in labelled:
             original=originals[index]
             stamp=local_time(original.get('date') or row_time(original),data.get('timezone'))
-            caption=stamp[5:10] if daily else stamp[11:16]
-            if not daily and len({value.date() for value in times if value})>1:
-                caption=stamp[5:16].replace('T',' ')
+            caption=stamp[5:10] if daily else (stamp[5:16].replace('T',' ') if multiday else stamp[11:16])
             xx=positions[index]
             text_width=self.draw.textlength(caption or '—',font=self.face(30,True))
+            min_gap=max(115 if daily else 155,(prev_w+text_width)/2+20)
+            if prev_x is None or xx-prev_x>=min_gap:
+                labelled[index]=(original,caption,xx,text_width)
+                prev_x,prev_w=xx,text_width
+        for original,caption,xx,text_width in labelled.values():
             self.write(xx-text_width/2,band_top,caption or '—',30,INK,220,bold=True)
             size=34 if daily and len(rows)<=3 else 48
             weather_icon(self.draw,xx-size/2,band_top+38,size,original,daily)
