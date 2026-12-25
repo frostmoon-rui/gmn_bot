@@ -40,10 +40,10 @@ def should_send_today(state_path: Path, day: str) -> bool:
         return True
 
 
-def mark_sent(state_path: Path, day: str, sent_at: str) -> None:
+def mark_sent(state_path: Path, day: str, sent_at: str, wishes=None) -> None:
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"last_sent_day": day, "sent_at": sent_at}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps({"last_sent_day": day, "sent_at": sent_at, "queue_wishes": wishes}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(state_path)
 
 
@@ -238,7 +238,81 @@ def _collect_automation_feedback(base_dir: Path, day: str) -> dict:
     return out
 
 
-def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: datetime | None = None) -> str:
+TOPIC_NAMES = {
+    "memory_precision": "Memory",
+    "conversational_tone": "Tone",
+    "group_timing": "Timing",
+    "tool_dispatch": "Tools",
+    "conversation_continuity": "Continuity",
+    "music_matching": "Music",
+    "media_handling": "Media",
+    "link_resolution": "Links",
+    "source_checking": "Sources",
+    "tool_recovery": "Recovery",
+    "reminder_handling": "Reminders",
+    "clarification": "Clarification",
+    "workflow_reuse": "Workflows",
+    "task_completion": "Completion"
+}
+MSG = {
+    "offline": "GitHub queue unavailable",
+    "changes": ", added {}, removed {}, rescored {}",
+    "same": ", unchanged",
+    "paused": "paused · ",
+    "line": "GitHub wishes {}{} · {}{}",
+    "top": "Top priorities — ",
+    "sep": ", ",
+    "claimed": "claimed, awaiting receipt",
+    "reviewed": "reviewed, unpublished",
+    "stopped": "stopped, inspect logs",
+    "waiting": "awaiting worker",
+    "idle": "below threshold"
+}
+
+
+def queue_summary(state, previous=None):
+    if state is None:
+        return MSG["offline"]
+    from evolution_queue import batch
+    rows = state["wishes"]
+    job = batch(rows)
+    result = state["receipts"].get(job)
+    status = ("claimed" if state.get("claim") else result if result in ("reviewed", "stopped")
+              else "waiting" if job else "idle")
+    labels = [f"{TOPIC_NAMES.get(row['key'], '…')} {row['score']:g}" for row in rows[:3]]
+    changes = ""
+    if previous is not None:
+        old = {r["key"]: r["score"] for r in previous}
+        new = {r["key"]: r["score"] for r in rows}
+        if old != new:
+            changes = MSG["changes"].format(len(new.keys()-old.keys()), len(old.keys()-new.keys()),
+                                           sum(old[k] != new[k] for k in old.keys() & new.keys()))
+        else:
+            changes = MSG["same"]
+    pause = MSG["paused"] if state["paused"] else ""
+    return MSG["line"].format(len(rows), changes, pause, MSG[status]) + (
+        "\n- " + MSG["top"] + MSG["sep"].join(labels) if labels else "")
+
+
+async def queue_for_report(marker):
+    previous = None
+    if not os.environ.get("GMN_QUEUE_SSH"):
+        return None, None
+    try:
+        previous = json.loads(marker.read_text(encoding="utf-8")).get("queue_wishes")
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        from evolution_queue import REPO, exchange
+        state = await asyncio.wait_for(asyncio.to_thread(
+            exchange, lambda q: q, "ssh://git@ssh.github.com:443/" + REPO + ".git",
+            os.environ["GMN_QUEUE_SSH"]), timeout=15)
+        return queue_summary(state, previous), state["wishes"]
+    except Exception:
+        return queue_summary(None), previous
+
+
+def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: datetime | None = None, queue_line=None) -> str:
     root = Path(base_dir)
     current = (now or now_beijing()).astimezone(BEIJING)
     report_day = day or current.strftime("%Y-%m-%d")
@@ -308,7 +382,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         "",
         "[Autonomy & External Sources]",
         f"- Autonomy DB: profiles {dbs['profiles'] if dbs['profiles'] is not None else '?'} | reviews {dbs['reviews'] if dbs['reviews'] is not None else '?'} | desires {dbs['desires'] if dbs['desires'] is not None else '?'}",
-        f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Executor: Antigravity ({evo_planner} -> {evo_model}, {agy_status})",
+        queue_line or f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Executor: Antigravity ({evo_planner} -> {evo_model}, {agy_status})",
         f"- Decision model: {feedback['decision_model']} | Outreach outcomes: sent {feedback['sent']} / replied {feedback['replied']} / positive {feedback['positive']} / stopped {feedback['stopped']} / rolled_back {feedback['rolled_back']}",
         f"- Earthquake official: ok {logs['eq_official_ok']} / fail {logs['eq_official_fail']} | QQ Music: {logs['qq_music']}",
     ]
@@ -332,10 +406,11 @@ async def daily_report_loop(base_dir: Path | str, socket_getter, master_qq, send
             ws = socket_getter()
             if ws is not None and getattr(ws, "self_id", None) and master_qq:
                 try:
-                    report = await asyncio.to_thread(build_daily_report, root, day=today, now=current)
+                    queue_line, wishes = await queue_for_report(marker)
+                    report = await asyncio.to_thread(build_daily_report, root, day=today, now=current, queue_line=queue_line)
                     receipt = await send_fn(ws, master_qq, report)
                     if receipt:
-                        await asyncio.to_thread(mark_sent, marker, today, current.isoformat())
+                        await asyncio.to_thread(mark_sent, marker, today, current.isoformat(), wishes)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
