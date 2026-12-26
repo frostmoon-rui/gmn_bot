@@ -18,13 +18,15 @@ REF = "refs/heads/main"
 
 
 def sanitize(rows):
-    from gmn_autonomy.infra.desires import TOPICS
-    if type(rows) is not list or len(rows) > len(TOPICS):
+    from importlib import import_module
+    desires = import_module("gmn_autonomy.infra.desires")
+    title = getattr(desires, "topic_title", desires.TOPICS.get)
+    if type(rows) is not list or len(rows) > 512:
         raise ValueError("Invalid request count")
     scores = {}
     for row in rows:
         key, score = row["key"], row["score"]
-        if (key not in TOPICS or key in scores or type(score) not in (int, float)
+        if (not isinstance(key, str) or not title(key) or key in scores or type(score) not in (int, float)
                 or not 0 < score <= 1000000):
             raise ValueError("Invalid aggregate")
         scores[key] = round(score, 2)

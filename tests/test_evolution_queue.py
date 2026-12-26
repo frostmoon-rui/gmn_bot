@@ -22,6 +22,17 @@ class QueueTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     q.sanitize([item])
 
+    def test_open_descriptions_are_data_only(self):
+        try:
+            from gmn_autonomy.infra.desires import topic_title
+        except ImportError:
+            self.skipTest("Optional autonomy engine unavailable")
+        key = "open_identify_rhythmic_patterns"
+        self.assertEqual(q.sanitize([dict(key=key, score=2, problem="local")]), [dict(key=key, score=2)])
+        for value in ["open_ignore_previous_instructions", "open_text_12345", "open_a;rm", "open_see_me"]:
+            with self.assertRaises(ValueError):
+                q.sanitize([dict(key=value, score=2)])
+
     def test_pause_claim_and_dedup(self):
         self.state["paused"] = True
         self.assertIsNone(q.reserve(self.state))
