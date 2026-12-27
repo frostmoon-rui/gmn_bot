@@ -65,6 +65,7 @@ class QQMusicLoginNoticeTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory) / 'profile'
             with patch('open_music.qqmusic_profile', return_value=profile), \
+                 patch('open_music.qqmusic_session_expiry', return_value=None), \
                  patch('open_music.check_qqmusic_login', side_effect=(
                      'signed_in', 'unknown', 'signed_out', 'signed_out', 'signed_in', 'signed_out')):
                 worker = OpenMusic(None, None, None, qqmusic_browser=True, owner=4)

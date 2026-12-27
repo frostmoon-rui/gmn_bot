@@ -101,7 +101,7 @@ def frames(blob, mime):
         return result
 
 
-def _windows_ocr(blob):
+def _local_ocr(blob):
     from PIL import Image, ImageOps
     with Image.open(io.BytesIO(blob)) as image:
         if image.width * image.height > 20_000_000:
@@ -109,23 +109,31 @@ def _windows_ocr(blob):
         image.thumbnail((2048, 2048))
         out = io.BytesIO()
         ImageOps.exif_transpose(image).convert("RGB").save(out, "PNG")
-    exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    result = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-File",
-                             str(Path(__file__).with_name("vision_ocr.ps1"))],
-                            input=base64.b64encode(out.getvalue()), capture_output=True,
-                            timeout=4, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+    if os.name == "nt":
+        exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(exe), "-NoProfile", "-NonInteractive", "-File",
+                                 str(Path(__file__).with_name("vision_ocr.ps1"))],
+                                input=base64.b64encode(out.getvalue()), capture_output=True,
+                                timeout=4, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+    else:
+        # Keep the image on pipes and limit CPU contention on small ARM hosts.
+        result = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "6"],
+            input=out.getvalue(), capture_output=True, timeout=6, check=True,
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+        )
     text = result.stdout.decode("utf8").strip()[:1800]
     return re.sub(r"(?<=[\u3400-\u9fff]) +(?=[\u3400-\u9fff])", "", text)
 
 
 async def local_text(blob, *, background=False):
-    if os.name != "nt" or not blob or (background and _ocr_lock.locked()):
+    if not blob or (background and _ocr_lock.locked()):
         return ""
     key = hashlib.sha256(blob).digest()
     async with _ocr_lock:
         if key not in _ocr_cache:
             try:
-                text = await asyncio.to_thread(_windows_ocr, blob)
+                text = await asyncio.to_thread(_local_ocr, blob)
             except Exception as error:
                 print("[Local OCR unavailable]", type(error).__name__)
                 return ""
