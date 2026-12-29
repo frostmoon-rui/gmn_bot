@@ -48,6 +48,8 @@ class QueueTests(unittest.TestCase):
         self.assertTrue(q.eligible(self.state))
 
     @unittest.skipUnless(shutil.which("git"), "git required")
+    # Keep this file-only Git fixture independent of the launcher's Git overrides.
+    @patch.dict("os.environ", {"GIT_CONFIG_COUNT": "0"})
     def test_two_workers_one_winner(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

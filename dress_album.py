@@ -1,6 +1,7 @@
 
 """Submit selected album photos to Dress through the configured GitHub fork."""
 import base64
+from http.client import IncompleteRead
 from hashlib import sha1, sha256
 from io import BytesIO
 import json
@@ -9,7 +10,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from urllib.error import HTTPError
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -137,6 +139,28 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _github_json(opener, request, missing=False):
+    """Retry transient reads twice. A lost write response may mean success."""
+    retryable = request.get_method() == "GET" and request.data is None
+    for attempt in range(3):
+        try:
+            with opener.open(request, timeout=20) as response:
+                return json.load(response)
+        except HTTPError as error:
+            error.close()
+            if missing and error.code == 404:
+                return None
+            if not retryable or attempt == 2 or error.code not in (502, 503, 504):
+                raise RuntimeError(f"GitHub HTTP {error.code}") from None
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            if not retryable or attempt == 2 or not isinstance(
+                cause, (TimeoutError, ConnectionError, IncompleteRead)
+            ):
+                raise
+        time.sleep(1 << attempt)
+
+
 def github_token():
     token = os.environ.get("DRESS_GITHUB_TOKEN")
     if token:
@@ -216,14 +240,8 @@ def submit_album(root, album_tag, owner, *, originals_album_tag=""):
 
     def api(path, payload=None, method=None, missing=False):
         body = json.dumps(payload).encode() if payload is not None else None
-        try:
-            with opener.open(Request("https://api.github.com" + path, body, headers, method=method), timeout=20) as response:
-                return json.load(response)
-        except HTTPError as error:
-            error.close()
-            if missing and error.code == 404:
-                return None
-            raise RuntimeError(f"GitHub HTTP {error.code}") from None
+        request = Request("https://api.github.com" + path, body, headers, method=method)
+        return _github_json(opener, request, missing)
 
     if api("/user")["login"].casefold() != owner.casefold():
         raise RuntimeError("GitHub account mismatch")
