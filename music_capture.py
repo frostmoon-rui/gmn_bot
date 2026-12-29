@@ -1,4 +1,4 @@
-"""Detect recordings from supported players using Live Stream Downloader."""
+"""Detect recordings from supported players using Live Stream Downloader or direct browser capture."""
 
 import json
 import os
@@ -12,6 +12,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 from media_separation import MediaError, download_media
 
@@ -82,21 +87,107 @@ def match_jamendo_media(url, track_id):
     )
 
 
-def find_extension():
-    local = os.environ.get('LOCALAPPDATA')
-    if not local:
-        return None
-    for profile in BROWSER_PROFILES:
-        root = Path(local) / profile
-        candidates = []
-        for file in root.glob(f'*/Extensions/{EXTENSION_ID}/*/manifest.json'):
+@contextmanager
+def _profile_file_lock(profile, timeout=0.0):
+    if fcntl is None or profile is None:
+        yield True
+        return
+    lock_path = Path(profile).parent / f'.{Path(profile).name}.browser.lock'
+    handle = None
+    locked = False
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, 'a+', encoding='utf-8')
+    except OSError:
+        yield True
+        return
+    try:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
             try:
-                manifest = json.loads(file.read_text(encoding='utf-8-sig'))
-                version = tuple(int(part) for part in manifest['version'].split('.'))
-                if manifest.get('key') and version >= (0, 5, 7):
-                    candidates.append((version, file.parent))
-            except (KeyError, TypeError, OSError, ValueError):
-                continue
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.1)
+        yield True
+    finally:
+        if locked:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def qqmusic_browser_executable():
+    for env_name in ('QQMUSIC_BROWSER_PATH', 'WEBSITE_BROWSER_PATH'):
+        raw = os.environ.get(env_name, '').strip()
+        if raw and Path(raw).is_file():
+            return Path(raw)
+    if os.name != 'nt':
+        base = Path(__file__).resolve().parent / '.cache' / 'ms-playwright'
+        for pattern in (
+            'chromium-*/chrome-linux*/chrome',
+            'chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell',
+        ):
+            for candidate in sorted(base.glob(pattern), reverse=True):
+                if candidate.is_file():
+                    return candidate
+        for cmd in ('chromium', 'chromium-browser', 'google-chrome'):
+            found = shutil.which(cmd)
+            if found:
+                return Path(found)
+    return None
+
+
+def _is_headless_shell(executable):
+    return bool(executable and 'headless-shell' in Path(executable).name.lower())
+
+
+def _launch_kwargs(args, *, headless=True, timeout=15000, locale='zh-CN', executable=None):
+    opts = {'headless': headless, 'locale': locale, 'timeout': timeout, 'args': list(args)}
+    exe = executable if executable is not None else qqmusic_browser_executable()
+    if exe is not None:
+        opts['executable_path'] = str(exe)
+    else:
+        opts['channel'] = 'chromium'
+    return opts
+
+
+def find_extension():
+    explicit = os.environ.get('QQMUSIC_EXTENSION_DIR', '').strip()
+    if explicit:
+        path = Path(explicit)
+        if (path / 'manifest.json').is_file():
+            return path
+    roots = []
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        roots.extend(Path(local) / profile for profile in BROWSER_PROFILES)
+    profile = qqmusic_profile()
+    if profile is not None:
+        roots.append(profile.parent)
+    for root in roots:
+        candidates = []
+        for pattern in (
+            f'*/Extensions/{EXTENSION_ID}/*/manifest.json',
+            f'extensions/{EXTENSION_ID}/*/manifest.json',
+        ):
+            for file in root.glob(pattern):
+                try:
+                    manifest = json.loads(file.read_text(encoding='utf-8-sig'))
+                    version = tuple(int(part) for part in manifest['version'].split('.'))
+                    if manifest.get('key') and version >= (0, 5, 7):
+                        candidates.append((version, file.parent))
+                except (KeyError, TypeError, OSError, ValueError):
+                    continue
         if candidates:
             return max(candidates, key=lambda candidate: candidate[0])[1]
     return None
@@ -112,8 +203,26 @@ def _make_bridge(path):
 
 
 def qqmusic_profile():
+    explicit = os.environ.get('QQMUSIC_PROFILE_DIR', '').strip()
+    if explicit:
+        return Path(explicit)
     local = os.environ.get('LOCALAPPDATA')
-    return Path(local, 'GMN-Bot/qqmusic-automation/profile') if local else None
+    if local:
+        return Path(local, 'GMN-Bot/qqmusic-automation/profile')
+    if os.name != 'nt':
+        return Path(__file__).resolve().parent / 'qqmusic-automation' / 'profile'
+    return None
+
+
+def qqmusic_profile_ready(profile=None):
+    target = qqmusic_profile() if profile is None else Path(profile)
+    if not target or not target.is_dir():
+        return False
+    return any((
+        (target / 'Local State').is_file(),
+        (target / 'Default' / 'Network' / 'Cookies').is_file(),
+        (target / 'Default' / 'Cookies').is_file(),
+    ))
 
 
 QQ_PLAYER_PAGE = 'https://y.qq.com/n/ryqq_v2/player'
@@ -258,20 +367,22 @@ def _recover_login(page, context, expected):
 def check_qqmusic_login(expected=None):
     """Check the dedicated profile without altering stored credentials or starting playback."""
     profile = qqmusic_profile()
-    if not profile or not (profile / 'Local State').is_file() or not BROWSER_SLOT.acquire(blocking=False):
+    if not qqmusic_profile_ready(profile) or not BROWSER_SLOT.acquire(blocking=False):
         return 'unknown'
     try:
-        from playwright.sync_api import sync_playwright
+        with _profile_file_lock(profile, timeout=0.0) as acquired:
+            if not acquired:
+                return 'unknown'
+            from playwright.sync_api import sync_playwright
 
-        with sync_playwright() as runtime:
-            context = runtime.chromium.launch_persistent_context(
-                profile, channel='chromium', headless=True, locale='zh-CN', timeout=10000,
-                args=['--disable-background-networking'],
-            )
-            try:
-                return _recover_login(context.pages[0], context, expected)
-            finally:
-                context.close()
+            with sync_playwright() as runtime:
+                context = runtime.chromium.launch_persistent_context(
+                    profile, **_launch_kwargs(['--disable-background-networking'], headless=True, timeout=15000),
+                )
+                try:
+                    return _recover_login(context.pages[0], context, expected)
+                finally:
+                    context.close()
     except Exception as error:
         print('[QQ Music session check unavailable]:', type(error).__name__)
         return 'unknown'
@@ -345,11 +456,19 @@ def _qqmusic_stream(context, worker, track_id):
         print('[QQ Music browser unavailable]: player-duration missing')
         return None
     duration = int(match[1]) * 60 + int(match[2])
-    with _qqmusic_stage('media-discovery'):
-        helper = context.new_page()
-        helper.goto(worker.url.rsplit('/', 1)[0] + '/probe.html', timeout=5000)
-        candidates = helper.evaluate(BRIDGE, {'extensionId': EXTENSION_ID, 'url': player.url})
-    matched = {url for url in candidates if url in observed}
+    if worker is not None:
+        with _qqmusic_stage('media-discovery'):
+            helper = context.new_page()
+            helper.goto(worker.url.rsplit('/', 1)[0] + '/probe.html', timeout=5000)
+            candidates = helper.evaluate(BRIDGE, {'extensionId': EXTENSION_ID, 'url': player.url})
+        matched = {url for url in candidates if url in observed}
+    else:
+        with _qqmusic_stage('media-discovery'):
+            for _ in range(24):
+                if observed:
+                    break
+                player.wait_for_timeout(250)
+        matched = set(observed)
     if len(matched) != 1:
         print('[QQ Music browser unavailable]: media-discovery returned', len(matched), 'matching sources')
         return None
@@ -360,10 +479,12 @@ def _qqmusic_stream(context, worker, track_id):
 def capture_qqmusic(source, target, *, retries=1):
     track_id = qqmusic_track_id(source)
     profile = qqmusic_profile()
-    if not (track_id and profile and (profile / 'Local State').is_file()):
+    if not (track_id and qqmusic_profile_ready(profile)):
         return None
+    exe = qqmusic_browser_executable()
     extension = find_extension()
-    if not extension:
+    use_extension = bool(extension and not _is_headless_shell(exe))
+    if not use_extension and os.name == 'nt':
         print('[QQ Music extension missing]: Live Stream Downloader not found')
         return None
     if not BROWSER_SLOT.acquire(timeout=20):
@@ -371,50 +492,62 @@ def capture_qqmusic(source, target, *, retries=1):
         return None
     transient_stages = {'track-page', 'play-button', 'play-click', 'player-opening', 'player-track', 'media-discovery'}
     try:
-        from playwright.sync_api import sync_playwright
-
-        bridge = profile.parent / 'bridge'
-        _make_bridge(bridge)
-        roots = f'{extension},{bridge}'
-        for attempt in range(max(0, retries) + 1):
-            try:
-                with sync_playwright() as runtime:
-                    context = runtime.chromium.launch_persistent_context(
-                        profile, channel='chromium', headless=True, locale='zh-CN', timeout=15000,
-                        args=[f'--disable-extensions-except={roots}', f'--load-extension={roots}',
-                              '--disable-background-networking', '--mute-audio',
-                              '--disk-cache-size=16777216', '--media-cache-size=16777216'],
-                    )
-                    try:
-                        worker = next((item for item in context.service_workers if item.url.endswith('/gmn-bridge.js')), None)
-                        if worker is None:
-                            worker = context.wait_for_event('serviceworker',
-                                predicate=lambda item: item.url.endswith('/gmn-bridge.js'), timeout=6000)
-                        stream = _qqmusic_stream(context, worker, track_id)
-                        if stream is None:
-                            if attempt < retries:
-                                time.sleep(1.5)
-                                continue
-                            return None
-                        url, duration, trial = stream
-                        with _qqmusic_stage('media-download'):
-                            download_media(url, target, allowed_url=_qqmusic_media)
-                        return duration, trial
-                    finally:
-                        context.close()
-            except MediaError:
-                raise
-            except Exception as error:
-                stage = str(error) if error.__cause__ is not None else ''
-                if stage in transient_stages and attempt < retries:
-                    print('[QQ Music browser retry]:', stage, type(error.__cause__).__name__)
-                    time.sleep(1.5)
-                    continue
-                if stage in transient_stages | {'media-download'}:
-                    print('[QQ Music browser unavailable]:', stage, type(error.__cause__).__name__)
-                else:
-                    print('[QQ Music browser unavailable]:', type(error).__name__)
+        with _profile_file_lock(profile, timeout=20.0) as acquired:
+            if not acquired:
+                print('[QQ Music browser busy]: profile lock held by another process')
                 return None
+            from playwright.sync_api import sync_playwright
+
+            base_args = [
+                '--disable-background-networking', '--mute-audio',
+                '--autoplay-policy=no-user-gesture-required',
+                '--disk-cache-size=16777216', '--media-cache-size=16777216',
+            ]
+            if use_extension:
+                bridge = profile.parent / 'bridge'
+                _make_bridge(bridge)
+                roots = f'{extension},{bridge}'
+                launch_args = [f'--disable-extensions-except={roots}', f'--load-extension={roots}'] + base_args
+            else:
+                launch_args = base_args
+            for attempt in range(max(0, retries) + 1):
+                try:
+                    with sync_playwright() as runtime:
+                        context = runtime.chromium.launch_persistent_context(
+                            profile, **_launch_kwargs(launch_args, headless=True, timeout=15000, executable=exe),
+                        )
+                        try:
+                            worker = None
+                            if use_extension:
+                                worker = next((item for item in context.service_workers if item.url.endswith('/gmn-bridge.js')), None)
+                                if worker is None:
+                                    worker = context.wait_for_event('serviceworker',
+                                        predicate=lambda item: item.url.endswith('/gmn-bridge.js'), timeout=6000)
+                            stream = _qqmusic_stream(context, worker, track_id)
+                            if stream is None:
+                                if attempt < retries:
+                                    time.sleep(1.5)
+                                    continue
+                                return None
+                            url, duration, trial = stream
+                            with _qqmusic_stage('media-download'):
+                                download_media(url, target, allowed_url=_qqmusic_media)
+                            return duration, trial
+                        finally:
+                            context.close()
+                except MediaError:
+                    raise
+                except Exception as error:
+                    stage = str(error) if error.__cause__ is not None else ''
+                    if stage in transient_stages and attempt < retries:
+                        print('[QQ Music browser retry]:', stage, type(error.__cause__).__name__)
+                        time.sleep(1.5)
+                        continue
+                    if stage in transient_stages | {'media-download'}:
+                        print('[QQ Music browser unavailable]:', stage, type(error.__cause__).__name__)
+                    else:
+                        print('[QQ Music browser unavailable]:', type(error).__name__)
+                    return None
     finally:
         BROWSER_SLOT.release()
 
@@ -485,12 +618,11 @@ if __name__ == '__main__':
 
     profile = qqmusic_profile()
     if profile is None:
-        raise SystemExit('This login setup requires Windows LOCALAPPDATA.')
+        raise SystemExit('Could not resolve a QQ Music browser profile directory.')
     profile.parent.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as runtime:
         context = runtime.chromium.launch_persistent_context(
-            profile, channel='chromium', headless=False, locale='zh-CN', timeout=15000,
-            args=['--disable-background-networking', '--no-first-run'],
+            profile, **_launch_kwargs(['--disable-background-networking', '--no-first-run'], headless=False, timeout=15000),
         )
         page = context.pages[0]
         try:

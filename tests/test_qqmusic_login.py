@@ -134,3 +134,35 @@ class QQMusicLoginNoticeTests(unittest.IsolatedAsyncioTestCase):
                 write_cookies(profile, _time.time() + 48 * 3600)
                 await worker._check_expiry_warning(socket)
                 self.assertFalse((profile.parent / 'expiry-notified').exists())
+
+
+class QQMusicLinuxCaptureHelpersTests(unittest.TestCase):
+    def test_profile_and_executable_env_overrides(self):
+        import os
+        import music_capture as m
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / 'profile'
+            cookies = profile / 'Default' / 'Network' / 'Cookies'
+            cookies.parent.mkdir(parents=True, exist_ok=True)
+            cookies.write_bytes(b'')
+            shell_exe = root / 'chrome-headless-shell'
+            shell_exe.write_bytes(b'')
+            with patch.dict(os.environ, {
+                'QQMUSIC_PROFILE_DIR': str(profile),
+                'QQMUSIC_BROWSER_PATH': str(shell_exe),
+            }, clear=False):
+                self.assertEqual(m.qqmusic_profile(), profile)
+                self.assertTrue(m.qqmusic_profile_ready())
+                self.assertEqual(m.qqmusic_browser_executable(), shell_exe)
+                self.assertTrue(m._is_headless_shell(shell_exe))
+                opts = m._launch_kwargs(['--mute-audio'])
+                self.assertEqual(opts['executable_path'], str(shell_exe))
+                self.assertNotIn('channel', opts)
+
+    def test_profile_ready_false_when_missing_state_and_cookies(self):
+        import music_capture as m
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertFalse(m.qqmusic_profile_ready(Path(directory)))
