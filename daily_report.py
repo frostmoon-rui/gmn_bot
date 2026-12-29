@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 
 BEIJING = timezone(timedelta(hours=8))
 REPORT_HOUR = 22
@@ -65,6 +66,85 @@ def _read_setting(base_dir: Path, key: str, default=None):
         return default
 
 
+def report_due(marker, current, hour=REPORT_HOUR, minute=REPORT_MINUTE):
+    """Catch up only yesterday during waking hours after a known prior delivery."""
+    now = current.astimezone(BEIJING)
+    if (now.hour, now.minute) >= (hour, minute):
+        target = now.date()
+    elif now.hour >= 8 and marker.is_file():
+        target = now.date() - timedelta(days=1)
+    else:
+        return None
+    if marker.is_file():
+        try:
+            sent = datetime.strptime(json.loads(marker.read_text(encoding="utf-8"))["last_sent_day"], "%Y-%m-%d")
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+        if sent.date() >= target:
+            return None
+    day = target.isoformat()
+    if _pending(marker, day).exists():
+        return None
+    return day
+
+
+def _pending(marker, day):
+    return marker.with_name(f"{marker.name}.{day}.pending")
+
+
+def reserve_report(marker, day):
+    """Ambiguous delivery must not be replayed on reconnect or restart."""
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _pending(marker, day).touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    if not should_send_today(marker, day):
+        _pending(marker, day).unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _journal(day):
+    if not os.environ.get("INVOCATION_ID"):
+        return ""
+    try:
+        start = int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=BEIJING).timestamp())
+        result = subprocess.run(
+            ["journalctl", "-u", "gmn-bot.service", "--since", f"@{start}", "--until",
+             f"@{start+86399}.999999", "--no-pager", "-n", "12000", "-o", "cat",
+             "--grep", r"^\[|^Starting|^Stopped|^Main process exited"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=True)
+        return result.stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def _activity(root, day):
+    """Report aggregate counts only, never memory content or identities."""
+    start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=BEIJING).timestamp()
+    result = dict.fromkeys(("reviews", "votes", "topics", "core", "episodes"), "?")
+    db = root / "autonomy.local.sqlite3"
+    if not db.is_file():
+        return result
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as conn:
+            for name, sql in (
+                ("reviews", "SELECT COUNT(*) FROM social_reviews WHERE at>=? AND at<?"),
+                ("votes", "SELECT COUNT(*) FROM autonomy_desires WHERE source!='outcome' AND at>=? AND at<?"),
+                ("topics", "SELECT COUNT(DISTINCT topic) FROM autonomy_desires WHERE source!='outcome'"),
+                ("core", "SELECT COUNT(*) FROM social_memories_v3 WHERE expires IS NULL"),
+                ("episodes", "SELECT COUNT(*) FROM social_memories_v3 WHERE expires IS NOT NULL AND tier!='public'"),
+            ):
+                try:
+                    result[name] = conn.execute(sql, (start, start+86400) if "?" in sql else ()).fetchone()[0]
+                except sqlite3.Error:
+                    continue
+    except sqlite3.Error:
+        pass
+    return result
+
+
 def _collect_log_stats(base_dir: Path, day: str) -> dict:
     compact = day.replace("-", "")
     startup_dir = base_dir / "logs" / "startup"
@@ -85,43 +165,45 @@ def _collect_log_stats(base_dir: Path, day: str) -> dict:
         "exits": 0,
         "onebot_waits": 0,
     }
-    if startup_dir.is_dir():
-        for path in sorted(startup_dir.glob(f"bot-{compact}-*.out.log")):
-            stats["log_files"] += 1
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+    paths = sorted(startup_dir.glob(f"bot-{compact}-*.out.log"))
+    journal = _journal(day) if not paths else ""
+    for path in paths or ([None] if journal else []):
+        try:
+            text = journal if path is None else path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        stats["log_files"] += 1
+        for line in text.splitlines():
+            m = _ROUTE_RE.match(line.strip())
+            if m:
+                model, _kind, status, code, ms_str = m.groups()
+                label = status if status == "ok" else (f"{status}({code})" if code != "None" else status)
+                stats["routes"][model][label] += 1
+                if status == "ok":
+                    stats["route_ok_ms"][model].append(int(ms_str))
                 continue
-            for line in text.splitlines():
-                m = _ROUTE_RE.match(line.strip())
-                if m:
-                    model, _kind, status, code, ms_str = m.groups()
-                    label = status if status == "ok" else (f"{status}({code})" if code != "None" else status)
-                    stats["routes"][model][label] += 1
-                    if status == "ok":
-                        stats["route_ok_ms"][model].append(int(ms_str))
-                    continue
-                if line.startswith("[Chat fallback]"):
-                    stats["fallbacks"][line.removeprefix("[Chat fallback]").strip() or "unknown"] += 1
-                elif line.startswith(("[Vision succeeded]", "[识图成功]")):
-                    stats["vision_ok"] += 1
-                elif line.startswith(("[Vision file hit]", "[Vision pixel reuse]", "[识图缓存命中]")):
-                    stats["vision_cache"] += 1
-                elif line.startswith(("[Vision incomplete]", "[识图未完成]")):
-                    stats["vision_fail"] += 1
-                elif line.startswith("[Local OCR unavailable]"):
-                    stats["ocr_timeout"] += 1
-                elif line.startswith("[Time greeting fallback]"):
-                    stats["time_greeting_fallback"] += 1
-                elif line.startswith("[Sticker greeting unavailable]"):
-                    stats["sticker_greeting_unavailable"] += 1
-                elif line.startswith("[Earthquake reports]: official"):
-                    stats["eq_official_ok"] += 1
-                elif line.startswith("[Earthquake report source unavailable]"):
-                    stats["eq_official_fail"] += 1
-                elif line.startswith("[QQ Music session]:"):
-                    stats["qq_music"] = line.split(":", 1)[1].strip()
+            if line.startswith("[Chat fallback]"):
+                stats["fallbacks"][line.removeprefix("[Chat fallback]").strip() or "unknown"] += 1
+            elif line.startswith(("[Vision succeeded]", "[识图成功]")):
+                stats["vision_ok"] += 1
+            elif line.startswith(("[Vision file hit]", "[Vision pixel reuse]", "[识图缓存命中]")):
+                stats["vision_cache"] += 1
+            elif line.startswith(("[Vision incomplete]", "[识图未完成]")):
+                stats["vision_fail"] += 1
+            elif line.startswith("[Local OCR unavailable]"):
+                stats["ocr_timeout"] += 1
+            elif line.startswith("[Time greeting fallback]"):
+                stats["time_greeting_fallback"] += 1
+            elif line.startswith("[Sticker greeting unavailable]"):
+                stats["sticker_greeting_unavailable"] += 1
+            elif line.startswith("[Earthquake reports]: official"):
+                stats["eq_official_ok"] += 1
+            elif line.startswith("[Earthquake report source unavailable]"):
+                stats["eq_official_fail"] += 1
+            elif line.startswith("[QQ Music session]:"):
+                stats["qq_music"] = line.split(":", 1)[1].strip()
 
+    if startup_dir.is_dir():
         sup_log = startup_dir / "desktop-bot-supervisor.log"
         if sup_log.is_file():
             try:
@@ -319,6 +401,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
     logs = _collect_log_stats(root, report_day)
     paid = _collect_paid_stats(root, report_day)
     dbs = _collect_db_counts(root)
+    activity = _activity(root, report_day)
     feedback = _collect_automation_feedback(root, report_day)
 
     sup_pid = "?"
@@ -381,7 +464,9 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         f"- Sticker store: {dbs['stickers'] if dbs['stickers'] is not None else 'unknown'} | Vision cache: {dbs['vision_rows'] if dbs['vision_rows'] is not None else 'unknown'}",
         "",
         "[Autonomy & External Sources]",
-        f"- Autonomy DB: profiles {dbs['profiles'] if dbs['profiles'] is not None else '?'} | reviews {dbs['reviews'] if dbs['reviews'] is not None else '?'} | desires {dbs['desires'] if dbs['desires'] is not None else '?'}",
+        f"- Retained for report day: reviews {activity['reviews']} | desire votes {activity['votes']}",
+        f"- Current: profiles {dbs['profiles']} | reviews {dbs['reviews']} | distinct desires {activity['topics']}",
+        f"- Core memories {activity['core']} | episodes {activity['episodes']}",
         queue_line or f"- Auto-evolution: {'paused' if dbs['evo_paused'] else 'enabled'} | Executor: Antigravity ({evo_planner} -> {evo_model}, {agy_status})",
         f"- Decision model: {feedback['decision_model']} | Outreach outcomes: sent {feedback['sent']} / replied {feedback['replied']} / positive {feedback['positive']} / stopped {feedback['stopped']} / rolled_back {feedback['rolled_back']}",
         f"- Earthquake official: ok {logs['eq_official_ok']} / fail {logs['eq_official_fail']} | QQ Music: {logs['qq_music']}",
@@ -400,17 +485,24 @@ async def daily_report_loop(base_dir: Path | str, socket_getter, master_qq, send
     marker = Path(state_path) if state_path is not None else root / STATE_FILENAME
     while True:
         current = clock().astimezone(BEIJING)
-        today = current.strftime("%Y-%m-%d")
-        due = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if current >= due and should_send_today(marker, today):
+        today = await asyncio.to_thread(report_due, marker, current, hour, minute)
+        if today:
             ws = socket_getter()
             if ws is not None and getattr(ws, "self_id", None) and master_qq:
                 try:
                     queue_line, wishes = await queue_for_report(marker)
                     report = await asyncio.to_thread(build_daily_report, root, day=today, now=current, queue_line=queue_line)
+                    if today != current.date().isoformat():
+                        report = "[Delayed daily report]\n" + report
+                    if not await asyncio.to_thread(reserve_report, marker, today):
+                        await asyncio.sleep(60)
+                        continue
                     receipt = await send_fn(ws, master_qq, report)
                     if receipt:
                         await asyncio.to_thread(mark_sent, marker, today, current.isoformat(), wishes)
+                        await asyncio.to_thread(_pending(marker, today).unlink, missing_ok=True)
+                    else:
+                        print("[Daily report] No delivery confirmation, automatic replay withheld")
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
