@@ -19,7 +19,7 @@ def voice_rate(value):
     return rate if 0 <= rate <= 1 else 0.0
 
 
-OUTREACH_VOICE_RATE = voice_rate(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.45"))
+OUTREACH_VOICE_RATE = voice_rate(os.getenv("GMN_OUTREACH_VOICE_RATE", "0.65"))
 
 
 def should_send_outreach_voice(text, *, rng=None, rate=None):
@@ -322,10 +322,17 @@ class AutonomyBridge:
                             LOG.warning("Voice synthesis unavailable (%s)", type(error).__name__)
                             audio_path = None
                         if not permitted(candidate):
+                            if audio_path is not None:
+                                try:
+                                    audio_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
                             return None
                         if audio_path is not None:
                             # Do not duplicate a voice message on an ambiguous receipt.
-                            return await deliver(ws, candidate, audio_path)
+                            receipt = await deliver(ws, candidate, audio_path)
+                            print("[Outreach voice]", candidate.kind, "confirmed" if receipt else "unconfirmed")
+                            return receipt
                     return await deliver(ws, candidate, text)
 
             try:

@@ -91,7 +91,7 @@ async def assess(text, *, review=False, criteria=None):
 
 async def allow_chime(text):
     scores = await assess(text)
-    allowed = scores is not None and (scores['quiet'] < .55 and scores['welcome'] >= .50)
+    allowed = scores is not None and (scores['quiet'] < .55 and scores['welcome'] >= .45)
     if scores is not None:
         print(f"[Decision chime]: welcome={scores['welcome']:.2f} quiet={scores['quiet']:.2f} -> {'allow' if allowed else 'skip'}")
     return allowed

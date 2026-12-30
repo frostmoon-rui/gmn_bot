@@ -21,7 +21,7 @@ async def decide(instruction, payload):
     })
     if not scores:
         return None
-    return json.dumps({"send": scores["welcome"] >= .7 and scores["intrusive"] < .25})
+    return json.dumps({"send": scores["welcome"] >= .65 and scores["intrusive"] < .25})
 
 
 def bindings(review, draw):

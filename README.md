@@ -59,7 +59,8 @@ Copy-Item local_settings.example.json local_settings.json
 Voice commands for authorized users include `read aloud <text>` (120 characters)
 and `transcribe` in reply to a voice clip, audio file or video (up to 10 minutes).
 Speech synthesis sends the spoken text to Microsoft Edge TTS. Transcription sends
-audio to Gemini Transcribe. Proactive speech defaults to 45% of eligible messages.
+audio to Gemini Transcribe. Proactive outreach uses speech for 65% of eligible messages by default.
+Conversation replies use separate emotion, privacy, and cooldown checks.
 Set `GMN_OUTREACH_VOICE_RATE=0` to keep outreach text-only.
 
 For everyday chat, Gemini 4 Hydrogen gets the first attempt. On transient failure the

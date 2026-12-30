@@ -104,7 +104,7 @@ async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=
         if valid and not valid():
             return []
         receipt = await send_record(ws, kind, target, path)
-        print("[TTS sent]:", kind, mood or emotion(text))
+        print("[TTS sent]:" if receipt else "[TTS unconfirmed]:", kind, mood or emotion(text))
         return [receipt] if receipt else []
     except Exception as exc:
         # Delivery may have succeeded even if the acknowledgement was lost.

@@ -172,7 +172,7 @@ async def generate_paid(bot, model, prompt, config, purpose):
         config = dict(config, max_output_tokens=1024)
     elif points > 0:
         kwargs["protect"] = True
-    timeout = {"vision": 9, 'text-fallback': 12, 'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
+    timeout = {"vision": 15, 'text-fallback': 12, 'self-review': 20, 'drawing-prompt': 20, 'drawing': 60, 'research-plan': 45}.get(purpose, 600)
     options = dict(config, tools=[], max_output_tokens=min(config.get('max_output_tokens', 4096), 4096),
                    http_options={'timeout': timeout * 1000, 'retry_options': {'attempts': 1}})
     if purpose == 'drawing':

@@ -43,7 +43,7 @@ class RoleTests(unittest.IsolatedAsyncioTestCase):
     async def test_decision_only_sees_topic(self):
         payload = json.dumps(dict(surface="private", topic="exam", reason="follow_up", text="hidden"))
         with patch.object(gemini_special, "assess", new_callable=AsyncMock) as score:
-            score.return_value = {"welcome": .9, "intrusive": .1}
+            score.return_value = {"welcome": .66, "intrusive": .1}
             self.assertEqual(json.loads(await decide(OUTREACH_GATE, payload)), {"send": True})
             self.assertNotIn("hidden", score.await_args.args[0])
             score.return_value["intrusive"] = .95

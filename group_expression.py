@@ -46,8 +46,13 @@ async def tone(event, learner, plan, reply, request, passive):
             _engine = Expression()
         chosen = _engine.choose((group, str(event["user_id"])), scores, passive=passive,
                                 warmth=plan.warmth, resistance=level)
-        if chosen:
-            print("[Group voice mood]:", chosen, "passive=", passive)
+        # A short expressive reply may be worth speaking without two very high scores.
+        if (not chosen and not level and scores["avoid"] < .30 and len(reply) <= 48
+                and scores["spoken"] >= (.60 if passive else .53)):
+            strongest = max(("heated", "joy", "surprise"), key=scores.get)
+            if scores[strongest] >= .55 or (scores[strongest] >= .40 and emotion(reply) == strongest):
+                chosen = strongest
+        print("[Group voice mood]:", chosen or "text", "passive=", passive)
         return chosen
     except Exception as exc:
         print("[Group voice check error]:", type(exc).__name__)

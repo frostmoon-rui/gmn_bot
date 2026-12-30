@@ -304,7 +304,7 @@ class Features:
             return False
         now = time.monotonic()
         checks = vars(self).setdefault("_early_checks", {})
-        if now - checks.get(key, -100) < 90:
+        if now - checks.get(key, -100) < 75:
             return False
         checks[key] = now
         return True
@@ -312,7 +312,7 @@ class Features:
     def chime_threshold(self, group, main_group):
         extra = self.prefs['groups'].get(str(group), {}).get('chime_extra', 0)
         secondary = random.randint(2, 5) if str(group) != str(main_group) else 0
-        return min(self.chime_cap(group, main_group), random.randint(5, 15) + secondary + extra)
+        return min(self.chime_cap(group, main_group), random.randint(5, 12) + secondary + extra)
 
     def mode(self, group):
         return self.prefs['groups'].get(str(group), {}).get('mode', 'normal')
