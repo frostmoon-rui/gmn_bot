@@ -129,6 +129,27 @@ def matches_province(binding, event):
         return False
 
 
+def is_china_event(event):
+    """Return True when an earthquake epicenter resolves inside China (incl. HK/Macau/Taiwan)."""
+    from community_maps import coarse_region
+    location = event.get('location', '') if isinstance(event, dict) else str(event or '')
+    if not location:
+        return False
+    try:
+        info = coarse_region(location)
+        if info.get('country') == 'CN' or str(info.get('province', '')).startswith('CN-'):
+            return True
+    except (TypeError, ValueError):
+        pass
+    cn_prefixes = (
+        '黑龙江', '吉林', '辽宁', '河北', '河南', '山东', '山西', '陕西', '甘肃', '青海',
+        '江苏', '浙江', '安徽', '江西', '福建', '台湾', '湖北', '湖南', '广东', '海南',
+        '四川', '贵州', '云南', '内蒙古', '新疆', '西藏', '广西', '宁夏', '北京', '上海',
+        '天津', '重庆', '香港', '澳门', '黄海', '渤海', '东海', '南海', '北部湾', '台湾海峡',
+    )
+    return any(location.startswith(prefix) for prefix in cn_prefixes)
+
+
 class EarthquakeFeed:
     def __init__(self, fetch=None, labels=None):
         self.fetch = fetch or self._fetch

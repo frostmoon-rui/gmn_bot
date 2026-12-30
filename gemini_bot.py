@@ -3124,6 +3124,7 @@ async def main():
 
     extensions.spawn(background_periodic_monitor(lambda: active_ws))
     extensions.spawn(extensions.earthquake_monitor())
+    extensions.spawn(extensions.weather_alert_monitor())
     if MASTER_QQ:
         from daily_report import daily_report_loop
 

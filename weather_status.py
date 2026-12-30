@@ -14,7 +14,8 @@ LABELS = {
     'wind_scale_note': 'Wind force is not a measured speed', 'scope_current': 'Current conditions',
     'forecast_day': 'Forecast date', 'data_unavailable': 'Not supplied',
     'source_amap': 'Amap', 'source_google': 'Google Weather', 'source_moji': 'Moji',
-    'source_model': 'Open-Meteo (model)', 'source_met_no': 'MET Norway', 'source_msn': 'MSN', 'source_other': 'Other weather service'}
+    'source_model': 'Open-Meteo (model)', 'source_met_no': 'MET Norway', 'source_msn': 'MSN',
+    'source_cma': 'CMA Alerts', 'source_other': 'Other weather service'}
 
 
 def provider_name(name, labels):
@@ -31,6 +32,8 @@ def provider_name(name, labels):
         key = 'met_no'
     elif 'msn' in text:
         key = 'msn'
+    elif 'cma' in text or '\u4e2d\u56fd\u6c14\u8c61\u5c40' in text:
+        key = 'cma'
     else:
         key = 'other'
     return labels['source_' + key]
@@ -72,11 +75,15 @@ def footer_lines(data, labels):
     sources = labels['source_summary'] + ': ' + (' / '.join(names[:5]) or labels['unknown'])
     notices = []
     statuses = data.get('provider_status', {})
+    has_other_alerts = bool(data.get('provider_alerts'))
     for name in sorted(statuses, key=lambda name: name != 'Open-Meteo'):
         status = statuses[name]
-        if status in {'ok', 'available', 'acquired', 'obtained', 'data obtained', 'data retrieved', '\u5df2\u53d6\u5f97\u8d44\u6599'}:
+        if status in {'ok', 'available', 'acquired', 'obtained', 'data obtained', 'data retrieved', 'partial: alerts only', '\u5df2\u53d6\u5f97\u8d44\u6599'}:
             continue
-        notice = provider_name(name, labels) + ': ' + labels[status_key(status)]
+        code = status_key(status)
+        if code == 'alerts_not_covered' and has_other_alerts:
+            continue
+        notice = provider_name(name, labels) + ': ' + labels[code]
         if notice not in notices:
             notices.append(notice)
     if not data.get('hours'):

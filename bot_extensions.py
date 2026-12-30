@@ -24,7 +24,8 @@ from admin_registry import AdminRegistry
 from food_map import FoodCommands
 from food_atlas_image import load_venues, render_atlas
 from bot_runtime import OneBotActionRejected
-from earthquake_feed import EarthquakeFeed, matches_province
+from earthquake_feed import EarthquakeFeed, is_china_event, matches_province
+from china_weather_alerts import ChinaWeatherAlerts, match_china_alerts
 from community_maps import CommunityMaps
 from website_snapshots import capture as capture_website, page_url as website_page_url, SnapshotError, PAGES as WEBSITE_PAGES
 from weather_history import WeatherHistory, weather_instructions, tidy_weather_reply
@@ -100,7 +101,9 @@ class Extensions:
         self.community = CommunityMaps(bot)
         self.weather_history = WeatherHistory(root)
         self.weather_aggregator = WeatherAggregator()
+        self.china_alerts = ChinaWeatherAlerts()
         self.earthquake_deliveries = bot.load_json_data('earthquake_deliveries.json', {})
+        self.weather_alert_deliveries = bot.load_json_data('weather_alert_deliveries.json', {})
 
     def spawn(self, coro):
         task = asyncio.create_task(coro)
@@ -380,6 +383,14 @@ class Extensions:
             from weather_extra_sources import fetch_met_norway
             normalized = await point()
             return await asyncio.to_thread(fetch_met_norway, normalized, request_weather_json)
+        async def cma_alerts():
+            client = getattr(self, 'china_alerts', None)
+            if client is None:
+                return None
+            normalized = await point()
+            if normalized.get('country_code') != 'CN':
+                return None
+            return await client.for_location(location, normalized, localized_zh=False)
         def bridge(label, endpoint, token):
             async def run():
                 normalized = await point()
@@ -399,6 +410,8 @@ class Extensions:
         providers.append(('Google', google))
         if domestic:
             providers.append(('Moji public page', moji))
+            if getattr(self, 'china_alerts', None) is not None:
+                providers.append(('CMA Weather Alerts', cma_alerts))
         for label, variable in (('Moji API connector', 'MOJI_WEATHER_BRIDGE'), ('MSN Weather connector', 'MSN_WEATHER_BRIDGE')):
             endpoint = os.getenv(variable+'_URL', '').strip()
             if endpoint:
@@ -1189,46 +1202,265 @@ class Extensions:
     async def earthquake_job(self, ws, kind, group, user):
         await self.send(ws, kind, group, user, await self.earthquakes.query())
 
+    def _public_alert_groups(self, ws):
+        """Return active, non-quiet group IDs eligible for public emergency broadcasts."""
+        if ws is not None and not getattr(ws, 'group_enabled', True):
+            return []
+        features = getattr(self.b, 'features', None)
+        candidates = []
+        for attr in ('MAIN_GROUP_ID', 'ALBUM_BACKUP_GROUP_ID'):
+            val = getattr(self.b, attr, None)
+            if val is not None and str(val).isdigit() and int(val) > 0:
+                candidates.append(int(val))
+        prefs_groups = (getattr(features, 'prefs', None) or {}).get('groups', {}) if features else {}
+        for key in prefs_groups:
+            if str(key).isdigit() and int(key) > 0:
+                candidates.append(int(key))
+        groups = []
+        for gid in dict.fromkeys(candidates):
+            if features and features.mode(gid) == 'quiet':
+                continue
+            groups.append(gid)
+        return groups
+
+    def _personal_alert_target(self, uid, ws):
+        """Resolve privacy-safe personal alert delivery target (kind, group_id) or None if opted out."""
+        if not str(uid).isdigit():
+            return None
+        uid_int = int(uid)
+        if ws is not None and getattr(ws, 'self_id', None) == uid_int:
+            return None
+        if uid_int in getattr(self.b, 'BLACKLIST_QQ', set()):
+            return None
+        features = getattr(self.b, 'features', None)
+        if features and not features.notifications_enabled(uid):
+            return None
+        group_enabled = getattr(ws, 'group_enabled', True) if ws is not None else True
+        important_cfg = self.important.get(str(uid))
+        if isinstance(important_cfg, dict) and important_cfg.get('group_id'):
+            gid = important_cfg.get('group_id')
+            if str(gid).isdigit() and int(gid) > 0 and group_enabled and (not features or features.mode(int(gid)) != 'quiet'):
+                return ('group', int(gid))
+            return ('private', 0)
+        master_qq = getattr(self.b, 'MASTER_QQ', 0)
+        if master_qq and uid_int == int(master_qq):
+            return ('private', 0)
+        person = self.people.get(str(uid), {})
+        last_gid = person.get('last_group_id') if isinstance(person, dict) else None
+        if last_gid is not None and str(last_gid).isdigit() and int(last_gid) > 0 and group_enabled:
+            gid_int = int(last_gid)
+            if not features or features.mode(gid_int) != 'quiet':
+                return ('group', gid_int)
+        return ('private', 0)
+
+    def _record_delivery(self, store, key, aliases, max_size=2000, keep_size=1500):
+        stamp = datetime.now(SHANGHAI).isoformat()
+        store[key] = stamp
+        for alias in aliases:
+            store[alias] = stamp
+        if len(store) > max_size:
+            init_mark = store.get('_initialized')
+            trimmed = dict(list(store.items())[-keep_size:])
+            if init_mark:
+                trimmed['_initialized'] = init_mark
+            store.clear()
+            store.update(trimmed)
+
+    async def poll_earthquakes_once(self, ws=None):
+        """Single poll cycle: Tier 1 public group broadcasts + Tier 2 personal provincial care."""
+        ws = ws if ws is not None else self.b.active_ws
+        reports = await self.earthquakes.reports()
+        if not ws:
+            return 0
+        warnings = await self.earthquakes.warnings()
+        # Prefer the nationwide source; supplement with Sichuan data without duplicate source-event notifications.
+        warnings = [e for e in warnings if e['id'].startswith('cenc:')] or warnings
+        events = warnings + [event for event in reports if event['age_seconds'] <= 3600]
+        sent_count = 0
+        public_groups = self._public_alert_groups(ws)
+        for event in events:
+            mag = float(event.get('magnitude', 0) or 0)
+            is_warning = event.get('kind') == 'early_warning'
+            is_cn = is_warning or is_china_event(event)
+            dedup_ids = event.get('dedup_ids', [event['id']])
+            broadcast_groups = set()
+
+            # Tier 1: Public group broadcast (no @mentions, no user locations disclosed).
+            public_worthy = (is_warning and mag >= 4.5) or (not is_warning and ((is_cn and mag >= 5.0) or mag >= 6.5))
+            if public_worthy and public_groups:
+                depth_note = f", depth {event['depth']:g} km" if event.get('depth') is not None else ''
+                if is_warning:
+                    pub_msg = (
+                        f"Public earthquake warning reference: {event['time']}, {event['location']}, "
+                        f"estimated M{event['magnitude']}. Source: {event['source']}. "
+                        f"If you feel shaking, prioritize safety and follow official local guidance. "
+                        f"No reliable countdown is provided."
+                    )
+                else:
+                    pub_msg = (
+                        f"Public earthquake bulletin (post-event, not a warning): {event['time']}, "
+                        f"{event['location']}, M{event['magnitude']}{depth_note}. Source: {event['source']}. "
+                        f"Please follow official local notices."
+                    )
+                for gid in public_groups:
+                    key = f'group:{gid}:{event["id"]}'
+                    aliases = [f'group:{gid}:{identifier}' for identifier in dedup_ids]
+                    if any(alias in self.earthquake_deliveries for alias in aliases):
+                        broadcast_groups.add(gid)
+                        continue
+                    self._record_delivery(self.earthquake_deliveries, key, aliases)
+                    await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
+                    try:
+                        await self.send(ws, 'group', gid, None, pub_msg)
+                        sent_count += 1
+                        broadcast_groups.add(gid)
+                        print('[Earthquake public broadcast]: Delivered to group', gid)
+                    except Exception as error:
+                        print('[Earthquake public broadcast failed]:', gid, type(error).__name__)
+
+            # Tier 2: Personal provincial care for ALL eligible bound users (no important-allowlist gate).
+            if mag < 3.5:
+                continue
+            for uid, region in list(self.b.regions_data.items()):
+                if not matches_province(region, event):
+                    continue
+                target = self._personal_alert_target(uid, ws)
+                if target is None:
+                    continue
+                kind, group_id = target
+                key = f'{uid}:{event["id"]}'
+                aliases = [f'{uid}:{identifier}' for identifier in dedup_ids]
+                if any(alias in self.earthquake_deliveries for alias in aliases):
+                    continue
+                if kind == 'group' and group_id in broadcast_groups:
+                    self._record_delivery(self.earthquake_deliveries, key, aliases)
+                    await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
+                    continue
+                label = 'Earthquake warning reference' if is_warning else 'Post-event earthquake report (not a warning)'
+                if kind == 'private':
+                    message = (
+                        f'{label}: {event["time"]}, {event["location"]}, M{event["magnitude"]} '
+                        f'(matches your saved province). Source: {event["source"]}. '
+                        f'A province-level match does not establish shaking at your location. '
+                        f'If you feel shaking, prioritize safety and follow local official notices. '
+                        f'This bot does not provide a reliable countdown.'
+                    )
+                else:
+                    message = (
+                        f'{label}: {event["time"]}, M{event["magnitude"]} in a matching province-level region. '
+                        f'Source: {event["source"]}. A province-level match does not establish shaking at your location. '
+                        f'If you feel shaking, prioritize safety and follow local official notices. '
+                        f'This bot does not provide a reliable countdown.'
+                    )
+                # Persist the attempt first; unknown receipts must not trigger repeated mentions.
+                self._record_delivery(self.earthquake_deliveries, key, aliases)
+                await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
+                try:
+                    await self.send(ws, kind, group_id, int(uid), message)
+                    sent_count += 1
+                    print('[Earthquake personal care]: Delivery attempted via', kind)
+                except Exception as error:
+                    print('[Earthquake personal care failed]:', kind, type(error).__name__)
+        return sent_count
+
     async def earthquake_monitor(self):
-        """Refresh official bulletins every 30 minutes; preserve short warning polls and explicit subscriptions."""
+        """Refresh official bulletins every 30 minutes; run public alerts and provincial care every 20 seconds."""
         await asyncio.sleep(5)
         while True:
             try:
-                ws = self.b.active_ws
-                reports = await self.earthquakes.reports()
-                if ws and self.important:
-                    warnings = await self.earthquakes.warnings()
-                    # Prefer the nationwide source; supplement with Sichuan data without duplicate source-event notifications.
-                    warnings = [e for e in warnings if e['id'].startswith('cenc:')] or warnings
-                    events = warnings+[event for event in reports if event['age_seconds'] <= 1800]
-                    for event in events:
-                        if event['magnitude'] < 4.5:
-                            continue
-                        for uid, settings in list(self.important.items()):
-                            if not str(uid).isdigit() or int(uid) in self.b.BLACKLIST_QQ or not self.b.features.notifications_enabled(uid):
-                                continue
-                            if int(uid) not in self.b.WHITELIST_QQ and not self.admins.allowed(uid):
-                                continue
-                            if not matches_province(self.b.regions_data.get(str(uid), {}), event):
-                                continue
-                            group = settings.get('group_id')
-                            if group and not getattr(ws, 'group_enabled', True):
-                                continue
-                            key = str(uid)+':'+event['id']
-                            aliases = [str(uid)+':'+identifier for identifier in event.get('dedup_ids', [event['id']])]
-                            if any(alias in self.earthquake_deliveries for alias in aliases):
-                                continue
-                            label = 'Earthquake warning reference' if event['kind'] == 'early_warning' else 'Post-event earthquake report (not a warning)'
-                            message = f'{label}: {event["time"]}, M{event["magnitude"]} in a matching province-level region. Source: {event["source"]}. A province-level match does not establish shaking at your location. If you feel shaking, prioritize safety and follow local official notices. This bot does not provide a reliable countdown.'
-                            # Persist the attempt first; unknown receipts must not trigger repeated mentions. Explicit queries remain available.
-                            self.earthquake_deliveries[key] = datetime.now(SHANGHAI).isoformat()
-                            for alias in aliases:
-                                self.earthquake_deliveries[alias] = self.earthquake_deliveries[key]
-                            if len(self.earthquake_deliveries) > 2000:
-                                self.earthquake_deliveries = dict(list(self.earthquake_deliveries.items())[-1500:])
-                            await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
-                            await self.send(ws, 'group' if group else 'private', group or 0, int(uid), message)
-                            print('[Earthquake subscription]: Delivery attempted; no unrelated groups notified')
+                await self.poll_earthquakes_once()
             except Exception as error:
                 print('[Independent earthquake check failed]:', type(error).__name__)
             await asyncio.sleep(20)
+
+    async def poll_weather_alerts_once(self, ws=None):
+        """Single 15-min CMA weather alert cycle: seed baseline on cold start, then push newly issued alerts."""
+        client = getattr(self, 'china_alerts', None)
+        if client is None:
+            return 0
+        all_alerts = await client.fetch_all()
+        if not all_alerts:
+            return 0
+        if not self.weather_alert_deliveries.get('_initialized'):
+            stamp = datetime.now(SHANGHAI).isoformat()
+            self.weather_alert_deliveries['_initialized'] = stamp
+            for alert in all_alerts:
+                self.weather_alert_deliveries[f'seed:{alert["id"]}'] = stamp
+            await self.b.save_json_data_async('weather_alert_deliveries.json', self.weather_alert_deliveries)
+            print('[CMA weather alert monitor]: Initialized baseline with', len(all_alerts), 'existing active alerts')
+            return 0
+        ws = ws if ws is not None else self.b.active_ws
+        if not ws:
+            return 0
+        fresh = [a for a in all_alerts if a.get('age_seconds', 0) <= 7200 and f'seed:{a["id"]}' not in self.weather_alert_deliveries]
+        if not fresh:
+            return 0
+        sent_count = 0
+        for uid, region in list(self.b.regions_data.items()):
+            location = region.get('location', '') if isinstance(region, dict) else ''
+            if not location:
+                continue
+            target = self._personal_alert_target(uid, ws)
+            if target is None:
+                continue
+            matched = match_china_alerts(
+                fresh,
+                location,
+                region.get('google_location'),
+                min_level=1,
+                allow_capital_reference=False,
+            )
+            eligible = [
+                a for a in matched
+                if ((a.get('scope') in {'province', 'city'} and a.get('level_rank', 0) >= 1)
+                    or (a.get('scope') == 'county' and a.get('level_rank', 0) >= 2))
+                and f'{uid}:{a["id"]}' not in self.weather_alert_deliveries
+            ]
+            if not eligible:
+                continue
+            deduped = []
+            seen_types = set()
+            for alert in eligible:
+                pair = (alert.get('event_en'), alert.get('severity_en'))
+                if pair not in seen_types:
+                    seen_types.add(pair)
+                    deduped.append(alert)
+            aliases = [f'{uid}:{a["id"]}' for a in eligible]
+            self._record_delivery(self.weather_alert_deliveries, aliases[0], aliases, max_size=3000, keep_size=2500)
+            await self.b.save_json_data_async('weather_alert_deliveries.json', self.weather_alert_deliveries)
+            kind, group_id = target
+            if kind == 'private':
+                items = '; '.join(
+                    f"{a['event_en']} ({a['severity_en']}, {a['issued_time']})"
+                    for a in deduped[:3]
+                )
+                message = (
+                    f"Official CMA weather alert for {deduped[0]['area']}: {items}. "
+                    f"Source: China Meteorological Administration. Please take precautions and follow official local notices."
+                )
+            else:
+                items = '; '.join(
+                    f"{a['event_en']} ({a['severity_en']}, {a['issued_time']})"
+                    for a in deduped[:3]
+                )
+                message = (
+                    f"Official CMA weather alert for your saved area: {items}. "
+                    f"Source: China Meteorological Administration. Please take precautions and follow official local notices."
+                )
+            try:
+                await self.send(ws, kind, group_id, int(uid), message)
+                sent_count += 1
+                print('[CMA weather alert]: Delivery attempted via', kind)
+            except Exception as error:
+                print('[CMA weather alert failed]:', kind, type(error).__name__)
+        return sent_count
+
+    async def weather_alert_monitor(self):
+        """Poll nationwide official CMA weather alerts every 15 minutes and notify matching bound users."""
+        await asyncio.sleep(25)
+        while True:
+            try:
+                await self.poll_weather_alerts_once()
+            except Exception as error:
+                print('[CMA weather alert monitor failed]:', type(error).__name__)
+            await asyncio.sleep(900)
