@@ -195,8 +195,8 @@ async def route(bot, parts, verify):
     options = dict(max_output_tokens=1024, temperature=.15, tools=[])
     pool = flash_candidates(getattr(bot, "FREE_FLASH_MODELS", ()))
     attempts = [
-        (HYDROGEN, False), (HELIUM, False),
-        (HYDROGEN, True), (HELIUM, True),
+        (HELIUM, False), (HYDROGEN, False),
+        (HELIUM, True), (HYDROGEN, True),
     ] + [(name, False) for name in pool[:2]]
     draft = ""
     paid_exhausted = False
@@ -210,7 +210,7 @@ async def route(bot, parts, verify):
         if paid and (paid_exhausted or deadline - time.monotonic() < 15):
             continue
         config = dict(options)
-        if model == HYDROGEN:
+        if model in (HELIUM, HYDROGEN):
             config["thinking_config"] = {"thinking_level": "LOW"}
         try:
             if paid:
@@ -220,7 +220,7 @@ async def route(bot, parts, verify):
             else:
                 if client.cooldown.get((model, "media"), 0) > time.monotonic():
                     continue
-                seconds = 20 if model == HYDROGEN else 8 if model == HELIUM else 5
+                seconds = 20 if model == HELIUM else 16 if model == HYDROGEN else 5
                 response = await client._free(model, parts, config, seconds, lambda r: r, "media")
             text = safe_text(response.text or "")
             if not text:

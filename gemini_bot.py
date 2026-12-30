@@ -2784,6 +2784,9 @@ async def handle_message_event(ws, data):
             print('[Passive reply formatting]:', len(reply_raw), '->', len(reply_clean), 'characters; prefer complete sentences')
     else:
         reply_clean = clean_and_process_tags(reply_raw, user_id, nickname, cleaned_msg)
+    if autonomy_plan is not None and not has_explicit_notebook and not image_requested:
+        from answer_quality import conversational
+        reply_clean = conversational(reply_clean, cleaned_msg)
     if is_random_chime and not reply_clean:
         return
 
