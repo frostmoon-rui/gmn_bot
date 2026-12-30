@@ -41,16 +41,33 @@ def series_rows(data, daily=False):
     return rows
 
 
+AUXILIARY_NONZERO = {'rain_mm', 'showers_mm', 'thunderstorm_probability', 'snowfall_cm'}
+
+
 def chart_specs(rows):
-    groups = [('temp', 'feels_like', 'min_temp', 'max_temp'),
-              ('precipitation_mm', 'rain_mm', 'showers_mm', 'probability', 'thunderstorm_probability'),
-              ('wind_kmph', 'wind_gust_kmph', 'wind_degrees'),
-              ('humidity', 'cloudCover'), ('pressure_hpa', 'surface_pressure_hpa'),
-              ('dew_point', 'heat_index', 'wind_chill'), ('uv', 'visibility_km')]
+    groups = [
+        ('temp', 'feels_like', 'min_temp', 'max_temp', 'dew_point', 'heat_index', 'wind_chill'),
+        ('precipitation_mm', 'rain_mm', 'showers_mm', 'probability', 'thunderstorm_probability'),
+        ('wind_kmph', 'wind_gust_kmph', 'wind_degrees'),
+        ('humidity', 'cloudCover'),
+        ('pressure_hpa', 'surface_pressure_hpa'),
+        ('uv', 'visibility_km'),
+    ]
     used = {key for group in groups for key in group}
     groups += [(key,) for key in METRICS if key not in used and key not in {'wind_direction', 'wind_force'}]
-    return [tuple(key for key in group if any(row.get(key) is not None for row in rows)) for group in groups
-            if any(row.get(key) is not None for row in rows for key in group)]
+    specs = []
+    for group in groups:
+        present = []
+        for key in group:
+            values = [row.get(key) for row in rows if row.get(key) is not None]
+            if not values:
+                continue
+            if key in AUXILIARY_NONZERO and not any(value > 0 for value in values):
+                continue
+            present.append(key)
+        if present:
+            specs.append(tuple(present))
+    return specs
 
 
 def render_card(data, labels, translate, font, target="today"):

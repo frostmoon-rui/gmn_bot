@@ -9,7 +9,7 @@ LABELS = {
     'morning': 'Good morning!',
     'title': 'Detailed weather for your area', 'date': 'Local date', 'updated': 'Updated',
     'current': 'Current conditions', 'daily': 'Daily forecast', 'hours': 'Hourly forecast',
-    'history': 'Recent hourly history', 'sources': 'Sources and field provenance', 'unknown': 'Unavailable',
+    'history': 'Recent hourly history', 'now': 'Now', 'sources': 'Sources and field provenance', 'unknown': 'Unavailable',
     'comparison': 'Temperature comparison', 'alerts': 'Weather alerts', 'missing': 'Not supplied by the providers',
     'forecast_missing': 'No forecast for the requested local date; another date was not substituted.',
     'temp': 'Temperature', 'feels_like': 'Feels like', 'min_temp': 'Minimum', 'max_temp': 'Maximum',

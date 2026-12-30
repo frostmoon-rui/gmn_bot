@@ -152,3 +152,62 @@ class WeatherDensityTests(unittest.TestCase):
         self.assertTrue(sizes)
         self.assertGreaterEqual(sizes[0],40)
         self.assertLess(sizes[0],82)
+
+    def test_low_variation_metrics_auto_scale_and_history_merges_with_now_marker(self):
+        from weather_dashboard import axis_ticks, scale_bounds
+        # Low probability zooms cleanly instead of forcing 0..100%
+        self.assertEqual(scale_bounds([0, 4, 12], '%', zero=True), (0.0, 20.0))
+        # High narrow humidity zooms above zero
+        lo, hi = scale_bounds([78, 84, 92], '%', zero=False)
+        self.assertGreaterEqual(lo, 60.0)
+        self.assertLessEqual(hi, 100.0)
+        # Visibility and pressure auto-range tightly
+        v_lo, v_hi = scale_bounds([24.1, 24.1, 22.8], 'km', zero=False)
+        self.assertGreaterEqual(v_lo, 18.0)
+        self.assertLessEqual(v_hi, 28.0)
+        # Even ticks match scale bounds
+        p_lo, p_hi = scale_bounds([1016, 1020, 1024], 'hPa', zero=False)
+        ticks = axis_ticks(p_lo, p_hi, 'hPa')
+        self.assertEqual(ticks[0], p_lo)
+        self.assertEqual(ticks[-1], p_hi)
+
+        # Zero-only snowfall and rain sub-breakdowns are omitted while dew_point merges into temperature
+        rows = series_rows([
+            {'temperature_2m': -20, 'apparent_temperature': -23, 'dew_point_2m': -25,
+             'precipitation': 0, 'rain': 0, 'showers': 0, 'snowfall': 0,
+             'precipitation_probability': 10, 'thunderstorm_probability': 0},
+        ])
+        specs = chart_specs(rows)
+        flat = {k for group in specs for k in group}
+        self.assertIn('dew_point', specs[0])
+        self.assertNotIn('snowfall_cm', flat)
+        self.assertNotIn('thunderstorm_probability', flat)
+
+        # Past history merges ahead of forecast hours on one timeline with a Now marker
+        data = {
+            'local_date': '2026-10-30', 'report_time': '2026-10-30T10:15',
+            'temp': 8, 'precipitation_mm': 0, 'wind_kmph': 5,
+            'history_hours': [
+                {'time': '2026-10-30T08:00', 'temperature_2m': 5, 'relative_humidity_2m': 80, 'snowfall': 0},
+                {'time': '2026-10-30T09:00', 'temperature_2m': 6, 'relative_humidity_2m': 82, 'snowfall': 0},
+            ],
+            'hours': [
+                {'time': '2026-10-30T10:00', 'temperature_2m': 8, 'relative_humidity_2m': 78, 'snowfall': 0},
+                {'time': '2026-10-30T11:00', 'temperature_2m': 10, 'relative_humidity_2m': 75, 'snowfall': 0},
+            ],
+            'days': [
+                {'date': '2026-10-30', 'minTemperature': {'degrees': 4}, 'maxTemperature': {'degrees': 12},
+                 'precipitation_sum': 0.2, 'probability': 15, 'wind_speed_10m_max': 12, 'uv_index_max': 2},
+            ],
+        }
+        texts = []
+        original = ImageDraw.ImageDraw.text
+        def record(draw, xy, text, *args, **kwargs):
+            texts.append(str(text))
+            return original(draw, xy, text, *args, **kwargs)
+        with patch.object(ImageDraw.ImageDraw, 'text', record):
+            image = Image.open(BytesIO(render_report(format_weather(data))))
+        self.assertEqual(image.width, 1800)
+        self.assertLess(image.height, 2600)
+        self.assertNotIn('Recent hourly history', texts)
+        self.assertTrue(any('Now' in t for t in texts))

@@ -1,13 +1,21 @@
 # Weather card layout
 
 The structured report renders at 1800 pixels wide. Current temperature leads the
-header, with precipitation and wind beside it. Large hourly charts precede daily
-forecasts and the existing history section. Alerts and two compact source/status
-lines remain at the bottom. The separate conversational briefing is unchanged.
+header, with precipitation and wind beside it. When recent hourly history and
+upcoming hourly forecasts are both present for today, they merge onto one
+continuous hourly timeline (past hours shaded on the left, a dashed "Now"
+divider at the report time, and upcoming hours on the right), followed by daily
+forecasts. Alerts and two compact source/status lines remain at the bottom. The
+separate conversational briefing is unchanged.
 
-The compact layout keeps temperature full width while pairing precipitation and
-wind in separate, aligned panels. Their units and axes are never conflated.
-Secondary panels fill two-column rows without hiding any available metric.
+The compact layout keeps temperature full width (incorporating dew point and
+other Celsius thermal references as dashed lines), pairs precipitation and wind
+in separate, aligned panels without conflating units or axes, and packs
+secondary panels into 2- or 3-column rows. Zero-only auxiliary breakdowns
+(such as all-zero snowfall or zero thunderstorm probability) are omitted so
+cards stay compact and readable; low-variation metrics (narrow humidity,
+low precipitation probability, visibility, UV, pressure and light rainfall) use
+bounded automatic Y-axis scaling instead of flat-lining against fixed extremes.
 Temperature endpoints use 34-pixel bold type, time headers 30-pixel type and
 numeric axes 28-pixel type. Current readings start at 82 pixels and shrink to fit
 the complete value rather than truncating a large number. Hourly axes separate
