@@ -1,0 +1,36 @@
+name: Offline checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Scan tracked files without printing matched data
+        run: python -I tools/check_privacy.py
+      - name: Install public dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/offline"
+          "$RUNNER_TEMP/offline/bin/python" -m pip install -q -r requirements.txt -r requirements-autonomy.txt
+      - name: Run the full suite with loopback only
+        shell: bash
+        run: |
+          home=$(mktemp -d)
+          # A fresh network namespace has no external interfaces or routes.
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              env -i HOME="$3" PATH="$4" LANG=C.UTF-8 PYTHONUTF8=1 \
+              python -m unittest discover -s tests -q
+          ' offline "$(id -u)" "$(id -g)" "$home" "$RUNNER_TEMP/offline/bin:$PATH"
