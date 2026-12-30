@@ -15,6 +15,8 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from contextlib import contextmanager
+import stat
 from pathlib import Path
 from unicodedata import normalize
 from urllib.parse import quote, urlencode, urlsplit
@@ -739,6 +741,161 @@ def prepare_link(url, ffmpeg, workspace):
     return _encode_track(ffmpeg, *normalize_link_audio(ffmpeg, url, workspace), workspace)
 
 
+AUDIO_TYPES = frozenset({'.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus'})
+AUDIO_LIMIT = 40 * 1024 * 1024
+INDEX_LIMIT = 2 * 1024 * 1024
+
+
+def _audio_name(name):
+    if (not isinstance(name, str) or not re.fullmatch(r'[\w()-][\w ().-]{0,148}', name)
+            or '..' in name or Path(name).suffix.lower() not in AUDIO_TYPES
+            or len(name.encode()) > 240
+            or re.fullmatch(r'(?i)con|prn|aux|nul|com[0-9]|lpt[0-9]', name.split('.')[0].strip())):
+        raise ValueError('Invalid audio filename')
+    return name
+
+
+@contextmanager
+def _directory(directory):
+    """Anchor operations to a trusted, existing directory without following links."""
+    root = Path(directory)
+    if not root.is_absolute() or '..' in root.parts or root == root.parent:
+        raise ValueError('Invalid directory')
+    if os.name == 'nt':
+        for part in [*reversed(root.parents), root]:
+            if part.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError('Directory link not permitted')
+        yield root, None
+        return
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    fd = os.open(root.anchor, flags)
+    try:
+        for part in root.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield root, fd
+    finally:
+        os.close(fd)
+
+
+def _leaf(base, name):
+    root, fd = base
+    path = root / name
+    if (name in ('', '.', '..') or '/' in name or '\\' in name
+            or not path.is_relative_to(root) or path.parent != root):
+        raise ValueError('Path outside storage')
+    return path if fd is None else name
+
+
+def _regular(info, limit):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not 0 < info.st_size <= limit):
+        raise ValueError('Invalid file type or size')
+    return info.st_size
+
+
+def _size(base, name, limit):
+    return _regular(os.stat(_leaf(base, name), dir_fd=base[1], follow_symlinks=False), limit)
+
+
+def _read_file(base, name, limit):
+    size = _size(base, name, limit)
+    fd = os.open(_leaf(base, name), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+                 | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0), dir_fd=base[1])
+    with os.fdopen(fd, 'rb') as stream:
+        if _regular(os.fstat(fd), limit) != size:
+            raise ValueError('File changed')
+        data = stream.read(size + 1)
+        if len(data) != size:
+            raise ValueError('File changed')
+        return data
+
+
+def _catalog(base):
+    try:
+        rows = json.loads(_read_file(base, 'catalog.json', INDEX_LIMIT).decode('utf-8-sig'))
+    except FileNotFoundError:
+        return []
+    if not isinstance(rows, list) or len(rows) > 2000:
+        raise ValueError('Invalid catalog')
+    return rows
+
+
+def _label(value, required=False):
+    if (not isinstance(value, str) or len(value) > 160 or (required and not value.strip())
+            or re.search(r'[/\\:\[\]\x00-\x1f]', value)):
+        raise ValueError('Invalid metadata')
+    return value.strip()
+
+
+def _library_track(row):
+    if not isinstance(row, dict):
+        raise ValueError('Invalid catalog entry')
+    aliases = row.get('aliases', [])
+    if not isinstance(aliases, list) or len(aliases) > 16:
+        raise ValueError('Invalid aliases')
+    return dict(filename=_audio_name(row.get('filename')), title=_label(row.get('title'), True),
+                creator=_label(row.get('creator', '')), license=_label(row.get('license', '')),
+                aliases=[_label(alias, True) for alias in aliases])
+
+
+@dataclass(frozen=True)
+class LocalTrack(Track):
+    filename: str = ''
+    aliases: tuple[str, ...] = ()
+
+
+def load_local_catalog(directory=None):
+    """Only explicit catalog entries are authorized. Never infer permission from a file."""
+    directory = directory or os.getenv('AUTHORIZED_MUSIC_DIR')
+    if not directory:
+        return []
+    tracks = []
+    try:
+        with _directory(directory) as base:
+            for row in _catalog(base):
+                try:
+                    item = _library_track(row)
+                    name = item['filename']
+                    _size(base, name, min(AUDIO_LIMIT, MAX_BYTES))
+                    tracks.append(LocalTrack(item['title'], item['creator'], 'local:' + name,
+                                             'Authorized library', item['license'] or 'Authorized audio',
+                                             filename=name, aliases=tuple(item['aliases'])))
+                except (OSError, ValueError):
+                    continue
+    except (OSError, ValueError, RecursionError):
+        return []
+    return tracks
+
+
+def configured_local_track(entries, query):
+    title, artist = _query_parts(query)
+    key = _key(title)
+    if not key:
+        return None
+    matches = [track for track in entries if isinstance(track, LocalTrack)
+               and (not artist or _same_artist(track, artist))
+               and key in {_key(t) for t in (track.title, *track.aliases)}]
+    return matches[0] if len(matches) == 1 else None
+
+
+def prepare_local(track, ffmpeg, workspace, *, directory=None, file_only=False):
+    # Repeat authorization for numbered selections retained after a catalog change.
+    directory = directory or os.getenv('AUTHORIZED_MUSIC_DIR')
+    if not directory or track not in load_local_catalog(directory):
+        raise MediaError('source')
+    with _directory(directory) as base:
+        name = _audio_name(track.filename)
+        data = _read_file(base, name, min(AUDIO_LIMIT, MAX_BYTES))
+    source = workspace / ('authorized' + Path(name).suffix.lower())
+    with source.open('xb') as stream:
+        stream.write(data)
+    normalized, duration = normalize_audio(ffmpeg, source, workspace)
+    return _encode_track(ffmpeg, normalized, duration, workspace, voice_preview=True, file_only=file_only)
+
+
 def prepare_qqmusic(release, ffmpeg, workspace, *, file_only=False):
     source = workspace / 'qqmusic.mp3'
     playback = capture_qqmusic(release.source, source)
@@ -767,7 +924,8 @@ class PendingMusic:
 
 class OpenMusic:
     def __init__(self, ffmpeg, spawn, send, *, silk_module=None, messages=None, preview_catalog=None, official=None,
-                 qqmusic_browser=False, owner=0):
+                 qqmusic_browser=False, owner=0, local_music_dir=None):
+        self.local_music_dir = local_music_dir or os.getenv("AUTHORIZED_MUSIC_DIR")
         self.ffmpeg = Path(ffmpeg) if ffmpeg else None
         self.spawn, self.send = spawn, send
         self.silk_module = silk_module
@@ -1094,6 +1252,16 @@ class OpenMusic:
             track = configured[1]
             query = f'{track.title} - {track.creator}'
         show_get_hint = self._pending(key) is None
+        if self.local_music_dir and self.ffmpeg and self.ffmpeg.is_absolute() and self.ffmpeg.is_file():
+            entries = await asyncio.to_thread(load_local_catalog, self.local_music_dir)
+            local = configured_local_track(entries, query)
+            if local and (locked is None or recording_key(local) == locked):
+                winner = await self._deliver_group(ws, kind, group, user, [local], requested=query,
+                                                   file_only=file_only, show_get_hint=show_get_hint,
+                                                   tried=tried, removed=removed)
+                if winner:
+                    self._remember_results(key, [[winner]])
+                    return
         if card_link and self.ffmpeg and self.ffmpeg.is_absolute() and self.ffmpeg.is_file():
             winner = await self._deliver_group(ws, kind, group, user, [card_link], file_only=file_only,
                                                show_get_hint=show_get_hint, tried=tried, removed=removed)
@@ -1317,6 +1485,9 @@ class OpenMusic:
                 elif platform_release:
                     mp3, parts = await asyncio.to_thread(prepare_platform, platform_release, self.ffmpeg, workspace,
                                                          file_only=file_only)
+                elif isinstance(track, LocalTrack):
+                    mp3, parts = await asyncio.to_thread(prepare_local, track, self.ffmpeg, workspace,
+                                                         directory=self.local_music_dir, file_only=file_only)
                 elif track:
                     mp3, parts = await asyncio.to_thread(prepare_track, track, self.ffmpeg, workspace, file_only=file_only)
                 else:
@@ -1353,9 +1524,9 @@ class OpenMusic:
                         title=track.title, creator=track.creator or self.messages['unknown_creator'],
                         source=track.source, license=track.license_url,
                     )
-                    if requested and not _exact_track(track, requested):
+                    if requested and not isinstance(track, LocalTrack) and not _exact_track(track, requested):
                         credits = self.messages['approximate'].format(query=requested) + '\n' + credits
-                    if requested and track.creator:
+                    if requested and track.creator and not isinstance(track, LocalTrack):
                         preview = await self._preview(f'{track.title} - {track.creator}', search_fallback=False)
                         if preview:
                             credits += '\n' + preview
