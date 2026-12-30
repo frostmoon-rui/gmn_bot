@@ -184,11 +184,30 @@ async def run(bot, ws, event, job, raw, messages):
             with tempfile.TemporaryDirectory(prefix='gmn-media-', ignore_cleanup_errors=True) as folder:
                 root = Path(folder)
                 if model == SPEAK:
+                    from tool_recovery import DeliveryState, classify_delivery_exception, classify_delivery_receipt
                     from tts_voice import synthesize_voice, send_record
                     clip, _ = await synthesize_voice(prompt)
                     if not clip:
                         return await send(prompt)
-                    return await send_record(ws, kind, group if kind == 'group' else user, clip)
+                    try:
+                        receipt = await send_record(ws, kind, group if kind == 'group' else user, clip)
+                    except Exception as error:
+                        state, _ = classify_delivery_exception(error)
+                        if state == DeliveryState.FAILED:
+                            return await send(prompt)
+                        # UNKNOWN delivery state (timeout / mid-flight disconnect): do not duplicate!
+                        return None
+                    finally:
+                        try:
+                            clip.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    state, _, _ = classify_delivery_receipt(receipt)
+                    if state == DeliveryState.CONFIRMED:
+                        return receipt
+                    if state == DeliveryState.FAILED:
+                        return await send(prompt)
+                    return None
                 if model == VOICE:
                     source = media_source(original, '')
                     if not source or source[0] not in ('record','voice','video','file'):

@@ -2752,6 +2752,11 @@ async def handle_message_event(ws, data):
         context_prompt += '\nUse ordinary text for spontaneous reactions. Reserve the speak tool for explicit requests.'
         if autonomy_plan.transient:
             transient['transient'] = True
+    if not is_random_chime and not bare_ping:
+        from source_verification import assess_verification_need
+        verify_decision = assess_verification_need(cleaned_msg, is_passive=is_random_chime)
+        if verify_decision.needed and verify_decision.guidance:
+            context_prompt += '\n' + verify_decision.guidance
     reply_raw = await call_gemini_with_history(session_id, context_prompt, is_random=is_random_chime,
                                                image_parts=None, **transient)
     if is_random_chime and (not reply_raw.strip() or reply_raw.startswith(('No model reply was available', 'This reply timed out', 'GPT cannot answer', 'Claude cannot answer', 'DeepSeek cannot answer', 'Meow...'))):
@@ -2814,6 +2819,8 @@ async def handle_message_event(ws, data):
             print('[Passive reply formatting]:', len(reply_raw), '->', len(reply_clean), 'characters; prefer complete sentences')
     else:
         reply_clean = clean_and_process_tags(reply_raw, user_id, nickname, cleaned_msg)
+        if autonomy is not None and autonomy_plan is not None and reply_clean and not image_requested:
+            reply_clean = autonomy.scrub_reply(data, reply_clean, plan=autonomy_plan)
     if autonomy_plan is not None and not has_explicit_notebook and not image_requested:
         from answer_quality import conversational
         reply_clean = conversational(reply_clean, cleaned_msg)
@@ -3066,11 +3073,25 @@ async def main():
             print("[Review] Proposed improvement:", isinstance(json.loads(result).get("desire"), dict))
         return result
 
+    async def privacy_audit_autonomy(instruction, payload):
+        from response_visibility import visible_response_text
+        if not globals().get('GEMINI_API_KEY'):
+            return None
+        from model_catalogs import review_with_backup
+        async def attempt(model):
+            result = await client.aio.models.generate_content(
+                model=model, contents=payload,
+                config=gemini_content_config(system_instruction=instruction, temperature=0.0,
+                                             max_output_tokens=512, response_mime_type='application/json'))
+            return visible_response_text(result)
+        return await review_with_backup([*AVAILABLE_ORGANIZER_MODELS, *AVAILABLE_CHAT_MODELS], attempt)
+
     global autonomy_bridge
     autonomy_bridge = await AutonomyBridge.open(
         setting('ENABLE_AUTONOMY', True),
         Path(__file__).resolve().parent / 'autonomy.local.sqlite3', generate_autonomy,
-        review_caller=review_autonomy, draw=globals().get("generate_ai_image"), vision=globals().get("describe_image_via_ai"),
+        review_caller=review_autonomy, privacy_caller=privacy_audit_autonomy,
+        draw=globals().get("generate_ai_image"), vision=globals().get("describe_image_via_ai"),
         owner=MASTER_QQ,
         language=lambda: getattr(features, "language", "en"))
     if autonomy_bridge is not None:

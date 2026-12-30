@@ -67,11 +67,14 @@ class AutonomyBridge:
             if draw is not None:
                 import inspect
                 from role_bindings import bindings
-                if "decision_caller" in inspect.signature(ActiveLearningRuntime).parameters:
-                    if "vision_caller" in inspect.signature(ActiveLearningRuntime).parameters:
+                sig = inspect.signature(ActiveLearningRuntime).parameters
+                if "decision_caller" in sig:
+                    if "vision_caller" in sig:
                         options.setdefault("vision_caller", vision)
                     for key, provider in bindings(options.get("review_caller"), draw).items():
                         options.setdefault(key, provider)
+                if "privacy_caller" not in sig:
+                    options.pop("privacy_caller", None)
             runtime = await ActiveLearningRuntime.open(database, model, **options)
             # The background review has its own deadline, independent of live chat.
             router = getattr(runtime.social, "review_router", None)
@@ -188,6 +191,25 @@ class AutonomyBridge:
         except Exception as error:
             self._speech_error(error)
             return False
+
+    def scrub_reply(self, event, reply_text, *, plan=None):
+        if self.suspended or self.clock() < self.speech_retry_at:
+            return reply_text
+        try:
+            fn = getattr(self.adapter, "scrub_reply", None)
+            return fn(event, reply_text, plan=plan) if callable(fn) else reply_text
+        except Exception:
+            return reply_text
+
+    def note_bot_reply(self, event, reply_text):
+        if self.suspended or self.clock() < self.speech_retry_at:
+            return
+        try:
+            fn = getattr(self.adapter, "note_bot_reply", None)
+            if callable(fn):
+                fn(event, reply_text)
+        except Exception:
+            pass
 
     async def consume(self, event, plan):
         try:
@@ -329,10 +351,18 @@ class AutonomyBridge:
                                     pass
                             return None
                         if audio_path is not None:
-                            # Do not duplicate a voice message on an ambiguous receipt.
-                            receipt = await deliver(ws, candidate, audio_path)
-                            print("[Outreach voice]", candidate.kind, "confirmed" if receipt else "unconfirmed")
-                            return receipt
+                            # Only fall back to text on a definite pre-delivery failure; never duplicate
+                            # on timeout/mid-flight disconnect/ambiguous receipt.
+                            try:
+                                receipt = await deliver(ws, candidate, audio_path)
+                                print("[Outreach voice]", candidate.kind, "confirmed" if receipt else "unconfirmed")
+                                return receipt
+                            except Exception as error:
+                                from tool_recovery import DeliveryState, classify_delivery_exception
+                                err_state, _ = classify_delivery_exception(error)
+                                if err_state == DeliveryState.FAILED and permitted(candidate):
+                                    return await deliver(ws, candidate, text)
+                                raise
                     return await deliver(ws, candidate, text)
 
             try:

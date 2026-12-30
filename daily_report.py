@@ -352,6 +352,125 @@ MSG = {
 }
 
 
+def _wish_label(key: str) -> str:
+    if key in TOPIC_NAMES:
+        return TOPIC_NAMES[key]
+    if isinstance(key, str) and key.startswith("open_"):
+        return key[5:].replace("_", " ")[:40]
+    if isinstance(key, str) and key.startswith("skill_"):
+        return key[6:].replace("_", " ")[:40]
+    return str(key)[:32]
+
+
+def _collect_autonomy_growth(base_dir: Path, day: str) -> dict:
+    """Collect anonymous daily autonomy growth, telemetry, top capabilities and dev/review state."""
+    growth = {
+        "reviews_attempted": 0,
+        "reviews_succeeded": 0,
+        "reviews_failed": 0,
+        "failure_reasons": {},
+        "desires_candidates": 0,
+        "desires_accepted": 0,
+        "desires_merged": 0,
+        "desires_resolved": 0,
+        "privacy_passed": 0,
+        "privacy_rejected": 0,
+        "top_capabilities": [],
+        "dev_stage": "idle",
+        "latest_audit": "none",
+        "released": False,
+        "released_version": "",
+    }
+    autonomy_db = base_dir / "autonomy.local.sqlite3"
+    if autonomy_db.is_file():
+        try:
+            with closing(sqlite3.connect(f"file:{autonomy_db}?mode=ro", uri=True)) as conn:
+                has_tel = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomy_telemetry_daily'"
+                ).fetchone()
+                if has_tel:
+                    for metric, detail, count in conn.execute(
+                        "SELECT metric, detail, count FROM autonomy_telemetry_daily WHERE day=?", (day,)
+                    ).fetchall():
+                        count = int(count)
+                        if metric == "review_attempted":
+                            growth["reviews_attempted"] += count
+                        elif metric == "review_succeeded":
+                            growth["reviews_succeeded"] += count
+                        elif metric == "review_failed":
+                            growth["reviews_failed"] += count
+                            growth["failure_reasons"][detail or "unknown"] = (
+                                growth["failure_reasons"].get(detail or "unknown", 0) + count
+                            )
+                        elif metric == "desire_candidate":
+                            growth["desires_candidates"] += count
+                        elif metric == "desire_accepted":
+                            growth["desires_accepted"] += count
+                        elif metric == "desire_merged":
+                            growth["desires_merged"] += count
+                        elif metric == "desire_resolved":
+                            growth["desires_resolved"] += count
+                        elif metric == "privacy_audit_passed":
+                            growth["privacy_passed"] += count
+                        elif metric == "privacy_audit_rejected":
+                            growth["privacy_rejected"] += count
+                has_desires = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomy_desires'"
+                ).fetchone()
+                if has_desires:
+                    try:
+                        from gmn_autonomy.infra.desires import ranked
+                        accounts = [r[0] for r in conn.execute("SELECT DISTINCT bot FROM autonomy_desires").fetchall()]
+                        if accounts:
+                            now_ts = datetime.now(BEIJING).timestamp()
+                            top = ranked(conn, accounts[0], now_ts, limit=3)
+                            growth["top_capabilities"] = [
+                                f"{_wish_label(item['key'])} ({item['score']:g})" for item in top if item.get("score", 0) > 0
+                            ]
+                    except Exception:
+                        pass
+        except sqlite3.Error:
+            pass
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        logs_root = Path(local_app) / "GMN" / "autonomy_dev_logs"
+        if logs_root.is_dir():
+            run_dirs = sorted((p for p in logs_root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True)
+            if run_dirs:
+                latest = run_dirs[0]
+                rs = latest / "run_state.json"
+                if rs.is_file():
+                    try:
+                        st = json.loads(rs.read_text(encoding="utf-8"))
+                        growth["dev_stage"] = str(st.get("state") or "idle")
+                    except (OSError, ValueError):
+                        pass
+                audits = sorted(latest.glob("*/audit.json"), key=lambda p: p.name)
+                finals = sorted(latest.glob("final_review_*/final_decision.json"), key=lambda p: p.name)
+                if finals:
+                    try:
+                        verdict = json.loads(finals[-1].read_text(encoding="utf-8")).get("decision", "unknown")
+                        growth["latest_audit"] = f"final:{verdict}"
+                    except (OSError, ValueError):
+                        pass
+                elif audits:
+                    try:
+                        verdict = json.loads(audits[-1].read_text(encoding="utf-8")).get("decision", "unknown")
+                        growth["latest_audit"] = f"audit:{verdict}"
+                    except (OSError, ValueError):
+                        pass
+                rel_file = latest / "release.json"
+                if rel_file.is_file():
+                    try:
+                        rel_data = json.loads(rel_file.read_text(encoding="utf-8"))
+                        if rel_data.get("commit"):
+                            growth["released"] = True
+                            growth["released_version"] = str(rel_data.get("version") or rel_data.get("tag") or "")
+                    except (OSError, ValueError):
+                        pass
+    return growth
+
+
 def queue_summary(state, previous=None):
     if state is None:
         return MSG["offline"]
@@ -361,7 +480,7 @@ def queue_summary(state, previous=None):
     result = state["receipts"].get(job)
     status = ("claimed" if state.get("claim") else result if result in ("reviewed", "stopped")
               else "waiting" if job else "idle")
-    labels = [f"{TOPIC_NAMES.get(row['key'], '…')} {row['score']:g}" for row in rows[:3]]
+    labels = [f"{_wish_label(row['key'])} {row['score']:g}" for row in rows[:3]]
     changes = ""
     if previous is not None:
         old = {r["key"]: r["score"] for r in previous}
@@ -475,6 +594,43 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
     if isinstance(rel, dict) and rel.get("version"):
         sync_label = "synced & smoke-tested (restart pending)" if rel.get("verified") else ("rolled back" if rel.get("rolled_back") else "not synced")
         lines.append(f"- Latest release: v{rel['version']} ({str(rel.get('commit',''))[:7]}) | {sync_label}")
+
+    growth = _collect_autonomy_growth(root, report_day)
+    has_growth_activity = any((
+        growth["reviews_attempted"],
+        growth["desires_accepted"],
+        growth["desires_merged"],
+        growth["desires_resolved"],
+        growth["top_capabilities"],
+        growth["latest_audit"] != "none",
+        growth["released"],
+    ))
+    lines.append("")
+    lines.append("[Autonomous Growth]")
+    if not has_growth_activity:
+        lines.append("- No new reviews or capability changes today.")
+    else:
+        fail_note = ""
+        if growth["reviews_failed"]:
+            reasons = ", ".join(f"{k}:{v}" for k, v in sorted(growth["failure_reasons"].items()))
+            fail_note = f" (failed {growth['reviews_failed']}: {reasons})"
+        lines.append(
+            f"- Reviews today: {growth['reviews_attempted']} attempted / {growth['reviews_succeeded']} ok{fail_note}"
+        )
+        lines.append(
+            f"- Wishes: +{growth['desires_accepted']} accepted, {growth['desires_merged']} merged, "
+            f"{growth['desires_resolved']} resolved | Privacy audit: {growth['privacy_passed']} pass / {growth['privacy_rejected']} reject"
+        )
+        if growth["top_capabilities"]:
+            lines.append("- Top 3 capabilities: " + ", ".join(growth["top_capabilities"]))
+        release_text = (
+            f"released {growth['released_version']}" if growth["released"]
+            else "reviewed only (not released)" if growth["latest_audit"].endswith("approve")
+            else "not released"
+        )
+        lines.append(
+            f"- Dev pipeline: stage={growth['dev_stage']} | latest review={growth['latest_audit']} | publish={release_text}"
+        )
     return "\n".join(lines)
 
 

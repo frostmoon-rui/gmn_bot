@@ -244,7 +244,8 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
     print('[Bot action]:',tool,'requested by current speaker')
     async def reply(text):
         if text:
-            await ext.send(ws,kind,group,user,text)
+            return await ext.send(ws,kind,group,user,text)
+        return None
     if tool == 'start_evolution':
         request = getattr(bot, 'request_evolution', None)
         if kind == "private" and not group and user and user == getattr(bot, "MASTER_QQ", None) and request:
@@ -319,11 +320,57 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
     if tool=='speak':
         from tts_voice import synthesize_voice, send_record
         from role_bindings import capability
-        audio_path, _ = await capability(bot, "edge_tts", synthesize_voice)(args['text'])
-        if audio_path:
-            return await send_record(ws, kind, group if kind == 'group' else user, audio_path)
-        await reply(args['text'])
-        return
+        from tool_recovery import (
+            DefiniteSendFailure,
+            DeliveryFailedError,
+            DeliveryState,
+            DeliveryUncertainError,
+            ExecutionContext,
+            IdempotentDeliveryGuard,
+            RecoveryEngine,
+            TaskPlanner,
+            default_host_registry,
+        )
+        engine = getattr(ext, 'recovery_engine', None) or RecoveryEngine(default_host_registry())
+        ctx = ExecutionContext(user_goal=args['text'], original_tool='speak', original_args=args, chat_scope=(kind, group, user))
+        guard = IdempotentDeliveryGuard(ctx)
+        step = TaskPlanner.single_step('speak', args, engine.registry)[0]
+
+        async def _primary_speak(a, _ctx):
+            try:
+                audio_path, _ = await capability(bot, "edge_tts", synthesize_voice)(a['text'])
+            except Exception as exc:
+                raise DefiniteSendFailure(f"TTS synthesis error: {type(exc).__name__}") from exc
+            if not audio_path:
+                raise DefiniteSendFailure("TTS synthesis returned no audio")
+            try:
+                res = await guard.send_once(
+                    "speak_delivery", send_record, ws, kind, group if kind == 'group' else user, audio_path
+                )
+            finally:
+                try:
+                    audio_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if res.confirmed:
+                return res.receipt
+            if res.state == DeliveryState.UNKNOWN:
+                raise DeliveryUncertainError(f"Voice delivery uncertain ({res.detail})")
+            raise DeliveryFailedError(f"Voice delivery failed ({res.detail})")
+
+        async def _local_text_fallback(a, _ctx):
+            res = await guard.send_once("speak_delivery", reply, a['text'])
+            if res.confirmed:
+                return res.receipt
+            if res.state == DeliveryState.UNKNOWN:
+                raise DeliveryUncertainError(f"Text fallback delivery uncertain ({res.detail})")
+            raise DeliveryFailedError(f"Text fallback delivery failed ({res.detail})")
+
+        outcome = await engine.run_step(step, ctx, {
+            "primary": _primary_speak,
+            "use_local_capability": _local_text_fallback,
+        })
+        return outcome.value if outcome.succeeded else None
     if tool=='website':
         command='website screenshot:'+args.get('page','home')+' '+args.get('language',getattr(bot.features,'language','en'))+' '+args.get('theme','dark')
     elif tool=='map':

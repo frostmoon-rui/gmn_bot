@@ -104,11 +104,26 @@ async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=
         if valid and not valid():
             return []
         receipt = await send_record(ws, kind, target, path)
-        print("[TTS sent]:" if receipt else "[TTS unconfirmed]:", kind, mood or emotion(text))
-        return [receipt] if receipt else []
+        from tool_recovery import DeliveryState, classify_delivery_receipt
+        state, _, detail = classify_delivery_receipt(receipt)
+        if state == DeliveryState.CONFIRMED:
+            print("[TTS sent]:", kind, mood or emotion(text))
+            return [receipt]
+        if state == DeliveryState.FAILED:
+            # Explicit failure or empty/false receipt: safe to fall back to ordinary text.
+            print("[TTS send rejected]:", detail, kind)
+            return None
+        # UNKNOWN state (e.g., ack without message_id): do not duplicate with a text fallback.
+        print("[TTS delivery uncertain]:", detail, kind)
+        return []
     except Exception as exc:
-        # Delivery may have succeeded even if the acknowledgement was lost.
-        print("[TTS send failed]:", type(exc).__name__, kind)
+        from tool_recovery import DeliveryState, classify_delivery_exception
+        state, detail = classify_delivery_exception(exc)
+        if state == DeliveryState.FAILED:
+            print("[TTS send failed]:", detail, kind)
+            return None
+        # Delivery may have succeeded even if the acknowledgement was lost; block duplicate text fallback.
+        print("[TTS send uncertain]:", detail, kind)
         return []
     finally:
         try:

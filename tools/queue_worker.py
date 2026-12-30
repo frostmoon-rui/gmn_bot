@@ -16,8 +16,14 @@ sys.path.insert(1, str(HOST.with_name("gmn_bot_autonomy") / "src"))
 import evolution_queue as queue
 
 
-def receive(folder):
-    state = queue.exchange(lambda state: state)
+def _exchange(change, *, url=None, ssh=None):
+    if url is None and ssh is None:
+        return queue.exchange(change)
+    return queue.exchange(change, url=url or queue.URL, ssh=ssh)
+
+
+def receive(folder, *, url=None, ssh=None):
+    state = _exchange(lambda state: state, url=url, ssh=ssh)
     path = folder / "inbox.json"
     tmp = folder / (uuid.uuid4().hex + ".tmp")
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -26,7 +32,7 @@ def receive(folder):
     return state
 
 
-def recover_receipt(folder, state):
+def recover_receipt(folder, state, *, url=None, ssh=None):
     """Only the original worker, with a durable outcome, can replay a lost receipt."""
     claim = state.get("claim")
     if not claim or not isinstance(claim.get("nonce"), str):
@@ -37,24 +43,35 @@ def recover_receipt(folder, state):
     archive = folder / nonce
     if not (archive / "outcome.json").is_file():
         return False
-    if json.loads((archive / "claim.json").read_text(encoding="utf-8")) != claim:
+    saved = json.loads((archive / "claim.json").read_text(encoding="utf-8"))
+    if saved.get("nonce") != claim.get("nonce") or saved.get("batch") != claim.get("batch"):
         return False
     result = json.loads((archive / "outcome.json").read_text(encoding="utf-8"))["result"]
-    queue.exchange(lambda current: queue.finish(current, claim, result))
+    _exchange(lambda current: queue.finish(current, claim, result), url=url, ssh=ssh)
     return True
 
 
-def work(folder, state):
+def work(folder, state, *, url=None, ssh=None):
     if not queue.eligible(state):
         return
     import autonomy_dev as dev
     repo = HOST.with_name("gmn_bot_autonomy")
-    if not repo.is_dir() or not shutil.which("git") or not (dev.agy_exe().is_file() or shutil.which("agy")):
+    git_bin = queue.resolve_git()
+    has_git = bool(shutil.which(git_bin) or Path(git_bin).is_file())
+    if not repo.is_dir() or not has_git or not (dev.agy_exe().is_file() or shutil.which("agy")):
         raise RuntimeError("Missing local developer tools")
+
+    claimed_proposals = None
+
     def acquire(current):
+        nonlocal claimed_proposals
         if current["wishes"] == state["wishes"]:
-            return queue.reserve(current)
-    claim = queue.exchange(acquire)
+            c = queue.reserve(current)
+            if c is not None:
+                claimed_proposals = list(current.get("proposals", []))
+            return c
+
+    claim = _exchange(acquire, url=url, ssh=ssh)
     if not claim:
         return
     archive = folder / claim["nonce"]
@@ -62,10 +79,14 @@ def work(folder, state):
     dev.durable_record(archive / "claim.json", claim)
     result = "stopped"
     try:
-        args = argparse.Namespace(runtime=folder, repo=repo, bot_account=None, version=None,
+        args = argparse.Namespace(
+            runtime=folder, repo=repo, bot_account=None, version=None,
             auto=True, dry_run=False, resume_interrupted=False, resume_from_patch=None,
             bootstrap_patch=None, hold_release=True, require_final_review=True,
-            queue_claim=claim, queue_rows=state["wishes"])
+            queue_claim=claim, queue_rows=state["wishes"],
+            queue_proposals=claimed_proposals if claimed_proposals is not None else state.get("proposals", []),
+            queue_url=url, queue_ssh=ssh,
+        )
         os.environ["ENABLE_AUTO_EVOLUTION"] = "true"
         dev.DATA.mkdir(parents=True, exist_ok=True)
         dev.automatic_check(args, archive, dev.DEFAULT_NOTICE.copy())
@@ -73,7 +94,7 @@ def work(folder, state):
             result = "reviewed"
     finally:
         dev.durable_record(archive / "outcome.json", {"result": result})
-        queue.exchange(lambda current: queue.finish(current, claim, result))
+        _exchange(lambda current: queue.finish(current, claim, result), url=url, ssh=ssh)
         print(result, archive, flush=True)
 
 
@@ -85,10 +106,14 @@ def main():
     folder = Path(os.getenv("LOCALAPPDATA", Path.home())) / "GMN" / "queue"
     folder.mkdir(parents=True, exist_ok=True)
     previous = None
+    git_bin = queue.resolve_git()
     while True:
         try:
-            tip = subprocess.check_output(["git", "ls-remote", "--exit-code", queue.URL, queue.REF],
-                env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"), timeout=30)
+            tip = subprocess.check_output(
+                [git_bin, "ls-remote", "--exit-code", queue.URL, queue.REF],
+                env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"),
+                timeout=30,
+            )
             if previous != tip:
                 state = receive(folder)
                 if args.work and not recover_receipt(folder, state):

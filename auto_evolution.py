@@ -88,7 +88,9 @@ async def recover_at_startup(runtime, account, launcher=None, notice=None, agy=N
 
 
 async def trigger_from_event(runtime, account, launcher=None, notice=None, agy=None, model=None, planner_model=None):
-    if not await asyncio.to_thread(configured, runtime) or (await asyncio.to_thread(state, runtime))[0]:
+    if (await asyncio.to_thread(state, runtime))[0]:
+        return
+    if not queue_enabled() and not await asyncio.to_thread(configured, runtime):
         return
     await _launch(runtime, account, "--on-idea", launcher, notice, agy, model, planner_model)
 
