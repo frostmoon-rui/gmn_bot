@@ -166,3 +166,33 @@ class QQMusicLinuxCaptureHelpersTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             self.assertFalse(m.qqmusic_profile_ready(Path(directory)))
+
+    def test_detect_direct_observes_jamendo_audio_and_ignores_non_audio(self):
+        import music_capture as m
+
+        source = 'https://www.jamendo.com/track/123456/demo-song'
+        context = MagicMock()
+        page = MagicMock()
+        page.url = source
+        context.new_page.return_value = page
+        handlers = {}
+        context.on.side_effect = lambda event, fn: handlers.__setitem__(event, fn)
+
+        play = MagicMock()
+        play.count.return_value = 1
+
+        def click_play(**_kwargs):
+            handlers['response'](SimpleNamespace(
+                url='https://mp3d.jamendo.com/?trackid=123456&format=mp32',
+                headers={'content-type': 'text/html; charset=utf-8'},
+            ))
+            handlers['response'](SimpleNamespace(
+                url='https://mp3d.jamendo.com/?trackid=123456&format=mp32#audio',
+                headers={'content-type': 'audio/mpeg'},
+            ))
+
+        play.first.click.side_effect = click_play
+        page.locator.return_value = play
+
+        result = m._detect_direct(context, source)
+        self.assertEqual(result, ['https://mp3d.jamendo.com/?trackid=123456&format=mp32#audio'])

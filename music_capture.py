@@ -579,31 +579,113 @@ def _detect(context, bridge_url, source):
     return list(dict.fromkeys(url for url in candidates if match_jamendo_media(url, track_id)))[:2]
 
 
+def _detect_direct(context, source):
+    track_id = jamendo_track_id(source)
+    if not track_id:
+        return []
+    candidates = []
+
+    def observe_response(response):
+        url = response.url
+        if not match_jamendo_media(url, track_id):
+            return
+        headers = getattr(response, 'headers', None)
+        raw_ctype = headers.get('content-type', '') if headers and hasattr(headers, 'get') else ''
+        ctype = raw_ctype.split(';', 1)[0].strip().lower() if isinstance(raw_ctype, str) else ''
+        if ctype and not (
+            ctype.startswith('audio/')
+            or ctype in {'application/ogg', 'application/octet-stream', 'application/vnd.apple.mpegurl', 'application/x-mpegurl'}
+        ):
+            return
+        if url not in candidates:
+            candidates.append(url)
+
+    def route_request(route):
+        url = route.request.url
+        if _jamendo_url(url):
+            route.fallback()
+        else:
+            route.abort()
+
+    context.on('response', observe_response)
+    context.route('**/*', route_request)
+    context.route_web_socket('**/*', lambda websocket: websocket.close())
+    page = context.new_page()
+    page.goto(source, wait_until='domcontentloaded', timeout=18000)
+    if jamendo_track_id(page.url) != track_id:
+        return []
+    play = page.locator('button[title="Play" i], button[aria-label="Play" i], button[title="Listen" i]')
+    try:
+        play.first.wait_for(state='visible', timeout=12000)
+    except Exception:
+        pass
+    if play.count() >= 1:
+        try:
+            play.first.click(timeout=3000)
+        except Exception:
+            pass
+    else:
+        fallback = page.get_by_role('button', name=re.compile(r'^(?:play|listen)(?: track)?$', re.I))
+        if fallback.count() >= 1:
+            try:
+                fallback.first.click(timeout=3000)
+            except Exception:
+                pass
+    deadline = time.monotonic() + 7.0
+    while time.monotonic() < deadline:
+        if candidates:
+            page.wait_for_timeout(400)
+            break
+        page.wait_for_timeout(250)
+    return list(dict.fromkeys(candidates))[:2]
+
+
 def detect_recording(source):
     track_id = jamendo_track_id(source)
-    extension = find_extension() if track_id else None
-    if not extension or not BROWSER_SLOT.acquire(timeout=2):
+    if not track_id:
+        return []
+    exe = qqmusic_browser_executable()
+    extension = None if _is_headless_shell(exe) else find_extension()
+    if extension is None and exe is None and os.name == 'nt':
+        return []
+    if not BROWSER_SLOT.acquire(timeout=2):
         return []
     try:
         from playwright.sync_api import sync_playwright
 
         with tempfile.TemporaryDirectory(prefix='gmn-media-browser-', ignore_cleanup_errors=True) as folder:
             root = Path(folder)
-            bridge = root/'bridge'
-            _make_bridge(bridge)
             with sync_playwright() as runtime:
-                roots = f'{extension},{bridge}'
-                context = runtime.chromium.launch_persistent_context(
-                    root/'profile', channel='chromium', headless=True, timeout=12000, service_workers='block',
-                    args=[f'--disable-extensions-except={roots}', f'--load-extension={roots}',
-                          '--disable-background-networking', '--mute-audio'],
+                if extension:
+                    bridge = root / 'bridge'
+                    _make_bridge(bridge)
+                    roots = f'{extension},{bridge}'
+                    opts = _launch_kwargs(
+                        [f'--disable-extensions-except={roots}', f'--load-extension={roots}',
+                         '--disable-background-networking', '--mute-audio'],
+                        headless=True, timeout=12000, locale='en-US', executable=exe,
+                    )
+                    context = runtime.chromium.launch_persistent_context(
+                        root / 'profile', service_workers='block', **opts,
+                    )
+                    try:
+                        worker = next((item for item in context.service_workers if item.url.endswith('/gmn-bridge.js')), None)
+                        if worker is None:
+                            worker = context.wait_for_event(
+                                'serviceworker',
+                                predicate=lambda item: item.url.endswith('/gmn-bridge.js'),
+                                timeout=5000,
+                            )
+                        return _detect(context, worker.url.rsplit('/', 1)[0] + '/probe.html', source)
+                    finally:
+                        context.close()
+                opts = _launch_kwargs(
+                    ['--disable-background-networking', '--mute-audio'],
+                    headless=True, timeout=12000, locale='en-US', executable=exe,
                 )
+                context = runtime.chromium.launch_persistent_context(root / 'profile', **opts)
                 try:
-                    worker = next((item for item in context.service_workers if item.url.endswith('/gmn-bridge.js')), None)
-                    if worker is None:
-                        worker = context.wait_for_event('serviceworker',
-                            predicate=lambda item: item.url.endswith('/gmn-bridge.js'), timeout=5000)
-                    return _detect(context, worker.url.rsplit('/', 1)[0] + '/probe.html', source)
+                    return _detect_direct(context, source)
                 finally:
                     context.close()
     except Exception as error:
