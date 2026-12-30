@@ -860,6 +860,28 @@ class Painter:
                 self.write(start + 25, base + (10 if compact else 11), f'{direction:g}°', deg_sz, MUTED, 82)
 
 
+def _alert_severity_style(entries):
+    """Pick subtle severity-tinted palette for active weather alerts inside the card."""
+    rank = 0
+    for item in entries:
+        sev = str(item.get('severity') or '').casefold()
+        if any(tok in sev for tok in ('red', 'extreme', '红')):
+            rank = max(rank, 4)
+        elif any(tok in sev for tok in ('orange', 'severe', '橙')):
+            rank = max(rank, 3)
+        elif any(tok in sev for tok in ('yellow', 'moderate', '黄')):
+            rank = max(rank, 2)
+        elif any(tok in sev for tok in ('blue', 'minor', '蓝')):
+            rank = max(rank, 1)
+    palettes = {
+        4: ('#fef2f2', '#fca5a5', '#dc2626', '#991b1b', '#7f1d1d'),
+        3: ('#fff7ed', '#fdba74', '#ea580c', '#9a3412', '#7c2d12'),
+        2: ('#fefce8', '#facc15', '#ca8a04', '#854d0e', '#713f12'),
+        1: ('#eff6ff', '#93c5fd', '#2563eb', '#1e40af', '#1e3a8a'),
+    }
+    return palettes.get(rank, ('#fffbeb', '#fcd34d', '#d97706', '#92400e', '#78350f'))
+
+
 def render_dashboard(data, labels, translate, font, target='today'):
     from weather_cards import series_rows, chart_specs
     labels = dict(STATUS_LABELS, **labels)
@@ -908,9 +930,39 @@ def render_dashboard(data, labels, translate, font, target='today'):
     if data.get('capital_reference'):
         support += painter.wrap(labels['capital_reference'], WIDTH - 2 * MARGIN, 24)
 
+    alerts = data.get('provider_alerts', {})
+    active_alert_entries = []
+    events = []
+    seen_alert_keys = set()
+    for payload in alerts.values():
+        entries = payload.get('weatherAlerts', []) if isinstance(payload, dict) else payload if isinstance(payload, list) else []
+        for event in entries:
+            if not isinstance(event, dict):
+                continue
+            base_text = ' / '.join(str(event[key]) for key in ('eventType', 'severity') if event.get(key))
+            if not base_text or base_text in seen_alert_keys:
+                continue
+            seen_alert_keys.add(base_text)
+            active_alert_entries.append(event)
+            stamp = local_time(event.get('startTime'), data.get('timezone')) if event.get('startTime') else ''
+            time_note = (' · ' + stamp[5:16].replace('T', ' ')) if len(stamp) >= 16 else ''
+            events.append(base_text + time_note)
+
+    has_active_alerts = bool(events)
+    notes = []
+    for text in events or [labels['empty_alerts'] if alerts else labels['unavailable_alerts']]:
+        notes += painter.wrap(translate(text), WIDTH - 2 * MARGIN - 60, 24)
+
     header = 336 + max(1, len(support)) * 34 + 18
+    top_alert_box = None
+    if has_active_alerts:
+        top_alert_y = header + 2
+        top_alert_h = 56 + len(notes) * 34 + 14
+        top_alert_box = (MARGIN, top_alert_y, WIDTH - MARGIN, top_alert_y + top_alert_h)
+        y = top_alert_y + top_alert_h + 14
+    else:
+        y = header
     sections = []
-    y = header
 
     combined_hours, past_count, future_count, now_dt = combine_hourly_timeline(data, hourly, target)
     section_inputs = []
@@ -943,21 +995,8 @@ def render_dashboard(data, labels, translate, font, target='today'):
             y += row_h + GAP
         sections.append((kind, rows, originals, panels, sec_now, sec_badge))
 
-    alerts = data.get('provider_alerts', {})
-    events = []
-    for payload in alerts.values():
-        entries = payload.get('weatherAlerts', []) if isinstance(payload, dict) else payload if isinstance(payload, list) else []
-        for event in entries:
-            if not isinstance(event, dict):
-                continue
-            text = ' / '.join(str(event[key]) for key in ('eventType', 'severity') if event.get(key))
-            if text and text not in events:
-                events.append(text)
-    notes = []
-    for text in events or [labels['empty_alerts'] if alerts else labels['unavailable_alerts']]:
-        notes += painter.wrap(translate(text), WIDTH - 2 * MARGIN - 48, 24)
     alert_top = y + 4
-    footer = alert_top + 62 + len(notes) * 34 + 18
+    footer = (y + 12) if has_active_alerts else (alert_top + 62 + len(notes) * 34 + 18)
     height = footer + 96
     if height > 30000:
         raise ValueError('Weather dashboard exceeds the safe canvas limit')
@@ -1018,6 +1057,15 @@ def render_dashboard(data, labels, translate, font, target='today'):
     for index, line in enumerate(support):
         painter.write(MARGIN, 334 + index * 34, line, 26, MUTED)
 
+    if top_alert_box is not None:
+        fill_c, border_c, accent_c, title_c, body_c = _alert_severity_style(active_alert_entries)
+        ax0, ay0, ax1, ay1 = top_alert_box
+        draw.rounded_rectangle(top_alert_box, radius=WEATHER_PANEL_RADIUS, fill=fill_c, outline=border_c, width=1)
+        draw.rounded_rectangle((ax0 + 12, ay0 + 14, ax0 + 20, ay1 - 14), radius=4, fill=accent_c)
+        painter.write(ax0 + 34, ay0 + 12, labels['alerts'], 27, title_c, bold=True)
+        for index, line in enumerate(notes):
+            painter.write(ax0 + 34, ay0 + 48 + index * 34, line, 24, body_c)
+
     for kind, rows, originals, panels, sec_now, sec_badge in sections:
         sec_y = panels[0][0][1] - 46
         sec_title = labels.get('hourly_timeline', labels[kind]) if (kind == 'hours' and sec_badge) else labels[kind]
@@ -1030,10 +1078,11 @@ def render_dashboard(data, labels, translate, font, target='today'):
         for box, keys in panels:
             painter.panel(box, keys, rows, originals, data, kind, kind != 'history' and primary_panel(keys), now_dt=sec_now)
 
-    draw.rounded_rectangle((MARGIN, alert_top, WIDTH - MARGIN, footer - 14), radius=WEATHER_PANEL_RADIUS, fill='#e7edf1')
-    painter.write(MARGIN + 22, alert_top + 12, labels['alerts'], 28, bold=True)
-    for index, line in enumerate(notes):
-        painter.write(MARGIN + 22, alert_top + 50 + index * 34, line, 24, MUTED)
+    if not has_active_alerts:
+        draw.rounded_rectangle((MARGIN, alert_top, WIDTH - MARGIN, footer - 14), radius=WEATHER_PANEL_RADIUS, fill='#e7edf1')
+        painter.write(MARGIN + 22, alert_top + 12, labels['alerts'], 28, bold=True)
+        for index, line in enumerate(notes):
+            painter.write(MARGIN + 22, alert_top + 50 + index * 34, line, 24, MUTED)
     for index, line in enumerate(footer_lines(data, labels)):
         painter.write(MARGIN, footer + 10 + index * 34, line, 23, MUTED, WIDTH - 2 * MARGIN)
 

@@ -1,11 +1,17 @@
 """Offline tests for CMA official weather alerts and public tiered earthquake/weather monitors."""
+import ast
+import asyncio
 from datetime import datetime, timedelta
+from io import BytesIO
 import json
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+from PIL import Image, ImageDraw
 from bot_extensions import Extensions
+from bot_runtime import OneBotActionRejected
 from china_weather_alerts import (
     ChinaWeatherAlerts,
     TZ,
@@ -15,6 +21,7 @@ from china_weather_alerts import (
     parse_cma_payload,
 )
 from earthquake_feed import is_china_event
+from weather_delivery import render_report
 from weather_providers import merge_weather
 from weather_report import format_weather
 from weather_status import LABELS as STATUS_LABELS, footer_lines
@@ -116,6 +123,32 @@ class CmaParserAndMatchTests(unittest.TestCase):
         self.assertIn('CMA Alerts', lines[0])
         self.assertNotIn('alerts unavailable', lines[1])
         self.assertNotIn('temporarily unavailable', lines[1])
+
+        # Active CMA alerts render passively inside the top weather card banner with issued timestamp
+        drawn_texts = []
+        orig_text = ImageDraw.ImageDraw.text
+        def capture_text(draw, xy, text, *args, **kwargs):
+            drawn_texts.append(str(text))
+            return orig_text(draw, xy, text, *args, **kwargs)
+        with patch.object(ImageDraw.ImageDraw, 'text', capture_text):
+            img = Image.open(BytesIO(render_report(report)))
+        self.assertEqual(img.width, 1800)
+        joined = '\n'.join(drawn_texts)
+        self.assertIn('Road Snow & Ice / Yellow · 12-30 11:45', joined)
+        self.assertNotIn('哈尔滨', joined)
+        self.assertTrue(drawn_texts[-2].startswith('Sources:'))
+        self.assertLess(
+            drawn_texts.index('Weather alerts'),
+            drawn_texts.index('Daily forecast'),
+        )
+
+    def test_main_keeps_earthquake_monitor_and_omits_proactive_weather_alert_push(self):
+        source = Path(__file__).resolve().parents[1] / 'gemini_bot.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        main_fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'main')
+        attrs = {node.attr for node in ast.walk(main_fn) if isinstance(node, ast.Attribute)}
+        self.assertIn('earthquake_monitor', attrs)
+        self.assertNotIn('weather_alert_monitor', attrs)
 
     def test_is_china_event_classification(self):
         self.assertTrue(is_china_event({'location': '四川宜宾市珙县'}))
@@ -288,6 +321,112 @@ class PublicAlertMonitorTests(unittest.IsolatedAsyncioTestCase):
         # 4) Repeat poll -> deduplicated, 0 sends
         ext.china_alerts._cache = None
         self.assertEqual(await ext.poll_weather_alerts_once(ws), 0)
+
+    async def test_private_onebot_rejection_falls_back_to_known_non_quiet_group_with_redaction(self):
+        now = datetime.now(TZ)
+        ts_new = (now - timedelta(minutes=5)).strftime('%Y%m%d%H%M%S')
+        cma_payload = 'var alarminfo=' + json.dumps({
+            'count': '1',
+            'data': [['黑龙江省哈尔滨市', f'1010501-{ts_new}-0403.html', '126.64', '45.76', 'hlj-fallback-1', '1',
+                      '黑龙江省哈尔滨市发布暴雪橙色预警信号']],
+        }, ensure_ascii=False)
+
+        ext, ws, sent = self._make_extensions(
+            regions={
+                '10001': {'location': '黑龙江省哈尔滨市'},  # MASTER_QQ: private first, has last_group_id 90001
+                '20002': {'location': '黑龙江省哈尔滨市', 'last_greet_by_group': {'90002': '2026-12-30'}},  # missing from people.json, has greet group
+                '20003': {'location': '黑龙江省哈尔滨市'},  # missing from people.json & no known group
+                '20004': {'location': '黑龙江省哈尔滨市'},  # only known group is quiet (90003)
+            },
+            people={
+                '10001': {'last_group_id': 90001},
+                '20004': {'last_group_id': 90003},
+            },
+            groups_prefs={'90001': {'mode': 'normal'}, '90002': {'mode': 'normal'}, '90003': {'mode': 'quiet'}},
+        )
+        attempts = []
+
+        async def rejecting_send(ws_arg, kind, group, user, text):
+            attempts.append((kind, group, user, text))
+            if kind == 'private':
+                raise OneBotActionRejected('send_private_msg', 1200, 'not friend')
+            sent.append({'kind': kind, 'group': group, 'user': user, 'text': text})
+
+        ext.send = rejecting_send
+
+        # A) Earthquake personal care (M3.9 -> Tier 2 only)
+        ext.earthquakes = SimpleNamespace(
+            reports=AsyncMock(return_value=[{
+                'id': 'eq-fb-1', 'dedup_ids': ['eq-fb-1'], 'time': '2026-12-30 16:50:00',
+                'location': '黑龙江绥化市', 'magnitude': 3.9, 'depth': 10.0,
+                'kind': 'earthquake_report', 'source': 'CENC official', 'age_seconds': 300,
+            }]),
+            warnings=AsyncMock(return_value=[]),
+        )
+        eq_count = await ext.poll_earthquakes_once(ws)
+        self.assertEqual(eq_count, 2)  # 10001 fell back to 90001, 20002 delivered directly to 90002
+
+        # 10001 tried private -> rejected -> fell back to 90001 with redacted text (no epicenter/province)
+        m_master = next(m for m in sent if m['user'] == 10001)
+        self.assertEqual((m_master['kind'], m_master['group']), ('group', 90001))
+        self.assertNotIn('黑龙江', m_master['text'])
+        self.assertNotIn('绥化', m_master['text'])
+
+        # 20002 discovered known group 90002 via last_greet_by_group
+        m_greet = next(m for m in sent if m['user'] == 20002)
+        self.assertEqual((m_greet['kind'], m_greet['group']), ('group', 90002))
+
+        # 20003 & 20004 rejected on private with NO unrelated/quiet group spam, recorded without retry loop
+        self.assertFalse(any(m['user'] in {20003, 20004} for m in sent))
+        self.assertIn('rejected_no_fallback:private', ext.earthquake_deliveries['20003:eq-fb-1'])
+        self.assertIn('rejected_no_fallback:private', ext.earthquake_deliveries['20004:eq-fb-1'])
+        # Second poll does not retry rejected records
+        prev_attempts = len(attempts)
+        self.assertEqual(await ext.poll_earthquakes_once(ws), 0)
+        self.assertEqual(len(attempts), prev_attempts)
+
+        # B) CMA weather alert delivery uses identical privacy-safe fallback
+        sent.clear()
+        ext.weather_alert_deliveries = {'_initialized': now.isoformat()}
+        ext.china_alerts = ChinaWeatherAlerts(fetch=lambda _u: cma_payload)
+        wx_count = await ext.poll_weather_alerts_once(ws)
+        self.assertEqual(wx_count, 2)
+        wx_master = next(m for m in sent if m['user'] == 10001)
+        self.assertEqual((wx_master['kind'], wx_master['group']), ('group', 90001))
+        self.assertNotIn('哈尔滨', wx_master['text'])
+        self.assertIn('rejected_no_fallback:private', ext.weather_alert_deliveries['20003:hlj-fallback-1'])
+        self.assertIn('rejected_no_fallback:private', ext.weather_alert_deliveries['20004:hlj-fallback-1'])
+        # Repeat poll does not retry
+        ext.china_alerts._cache = None
+        self.assertEqual(await ext.poll_weather_alerts_once(ws), 0)
+
+    async def test_unknown_timeout_receipt_never_falls_back_to_avoid_duplicate_sends(self):
+        ext, ws, sent = self._make_extensions(
+            regions={'10001': {'location': '黑龙江省哈尔滨市'}},
+            people={'10001': {'last_group_id': 90001}},
+            groups_prefs={'90001': {'mode': 'normal'}},
+        )
+        attempts = []
+
+        async def timeout_send(ws_arg, kind, group, user, text):
+            attempts.append((kind, group, user))
+            raise asyncio.TimeoutError('receipt timeout')
+
+        ext.send = timeout_send
+        ext.earthquakes = SimpleNamespace(
+            reports=AsyncMock(return_value=[{
+                'id': 'eq-to-1', 'dedup_ids': ['eq-to-1'], 'time': '2026-12-30 16:55:00',
+                'location': '黑龙江绥化市', 'magnitude': 3.9, 'depth': 10.0,
+                'kind': 'earthquake_report', 'source': 'CENC official', 'age_seconds': 180,
+            }]),
+            warnings=AsyncMock(return_value=[]),
+        )
+        self.assertEqual(await ext.poll_earthquakes_once(ws), 0)
+        # Must attempt private ONCE and NEVER fall back to group 90001 after uncertain TimeoutError
+        self.assertEqual(attempts, [('private', 0, 10001)])
+        self.assertIn('timeout_unknown:private', ext.earthquake_deliveries['10001:eq-to-1'])
+        self.assertEqual(await ext.poll_earthquakes_once(ws), 0)
+        self.assertEqual(len(attempts), 1)
 
 
 if __name__ == '__main__':

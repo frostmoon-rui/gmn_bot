@@ -1223,41 +1223,110 @@ class Extensions:
             groups.append(gid)
         return groups
 
-    def _personal_alert_target(self, uid, ws):
-        """Resolve privacy-safe personal alert delivery target (kind, group_id) or None if opted out."""
+    def _known_non_quiet_groups(self, uid, ws):
+        """Return ordered non-quiet group IDs where this user has known activity."""
+        if ws is not None and not getattr(ws, 'group_enabled', True):
+            return []
+        features = getattr(self.b, 'features', None)
+        candidates = []
+        important_cfg = self.important.get(str(uid))
+        if isinstance(important_cfg, dict) and important_cfg.get('group_id') is not None:
+            candidates.append(important_cfg.get('group_id'))
+        person = self.people.get(str(uid), {})
+        if isinstance(person, dict) and person.get('last_group_id') is not None:
+            candidates.append(person.get('last_group_id'))
+        region = self.b.regions_data.get(str(uid), {})
+        greet_map = region.get('last_greet_by_group') if isinstance(region, dict) else None
+        if isinstance(greet_map, dict):
+            for gid, _day in sorted(greet_map.items(), key=lambda item: str(item[1] or ''), reverse=True):
+                candidates.append(gid)
+        groups = []
+        for raw in candidates:
+            if raw is None or not str(raw).isdigit() or int(raw) <= 0:
+                continue
+            gid_int = int(raw)
+            if features and features.mode(gid_int) == 'quiet':
+                continue
+            if gid_int not in groups:
+                groups.append(gid_int)
+        return groups
+
+    def _personal_alert_targets(self, uid, ws):
+        """Resolve ordered privacy-safe personal alert delivery targets [(kind, group_id), ...]."""
         if not str(uid).isdigit():
-            return None
+            return []
         uid_int = int(uid)
         if ws is not None and getattr(ws, 'self_id', None) == uid_int:
-            return None
+            return []
         if uid_int in getattr(self.b, 'BLACKLIST_QQ', set()):
-            return None
+            return []
         features = getattr(self.b, 'features', None)
         if features and not features.notifications_enabled(uid):
-            return None
-        group_enabled = getattr(ws, 'group_enabled', True) if ws is not None else True
+            return []
+        known_groups = self._known_non_quiet_groups(uid, ws)
         important_cfg = self.important.get(str(uid))
-        if isinstance(important_cfg, dict) and important_cfg.get('group_id'):
-            gid = important_cfg.get('group_id')
-            if str(gid).isdigit() and int(gid) > 0 and group_enabled and (not features or features.mode(int(gid)) != 'quiet'):
-                return ('group', int(gid))
-            return ('private', 0)
+        important_gid = None
+        if isinstance(important_cfg, dict) and important_cfg.get('group_id') is not None:
+            raw_gid = important_cfg.get('group_id')
+            if str(raw_gid).isdigit() and int(raw_gid) in known_groups:
+                important_gid = int(raw_gid)
         master_qq = getattr(self.b, 'MASTER_QQ', 0)
-        if master_qq and uid_int == int(master_qq):
-            return ('private', 0)
-        person = self.people.get(str(uid), {})
-        last_gid = person.get('last_group_id') if isinstance(person, dict) else None
-        if last_gid is not None and str(last_gid).isdigit() and int(last_gid) > 0 and group_enabled:
-            gid_int = int(last_gid)
-            if not features or features.mode(gid_int) != 'quiet':
-                return ('group', gid_int)
-        return ('private', 0)
+        is_master = bool(master_qq and uid_int == int(master_qq))
+        if important_gid is not None:
+            targets = [('group', important_gid), ('private', 0)] + [('group', g) for g in known_groups if g != important_gid]
+        elif is_master:
+            targets = [('private', 0)] + [('group', g) for g in known_groups]
+        elif known_groups:
+            targets = [('group', g) for g in known_groups] + [('private', 0)]
+        else:
+            targets = [('private', 0)]
+        return list(dict.fromkeys(targets))
 
-    def _record_delivery(self, store, key, aliases, max_size=2000, keep_size=1500):
+    def _personal_alert_target(self, uid, ws):
+        """Return primary personal alert delivery target (kind, group_id) or None if opted out."""
+        targets = self._personal_alert_targets(uid, ws)
+        return targets[0] if targets else None
+
+    async def _deliver_personal_alert(self, ws, uid, *, private_msg, group_msg, skip_groups=None, label='Alert'):
+        """Send a personal alert with privacy-safe fallback on deterministic OneBotActionRejected only."""
+        targets = self._personal_alert_targets(uid, ws)
+        if not targets:
+            return False, 'ineligible'
+        skipped = set(skip_groups or ())
+        if targets[0][0] == 'group' and targets[0][1] in skipped:
+            return False, 'already_broadcast'
+        candidates = [t for t in targets if not (t[0] == 'group' and t[1] in skipped)]
+        if not candidates:
+            return False, 'already_broadcast'
+        for index, (kind, group_id) in enumerate(candidates):
+            message = private_msg if kind == 'private' else group_msg
+            try:
+                await self.send(ws, kind, group_id, int(uid), message)
+                if index > 0:
+                    print(f'[{label}]: Fallback delivery succeeded via', kind)
+                else:
+                    print(f'[{label}]: Delivery attempted via', kind)
+                return True, f'delivered:{kind}'
+            except OneBotActionRejected:
+                if index + 1 < len(candidates):
+                    print(f'[{label}]: {kind} rejected (OneBotActionRejected); trying fallback target')
+                    continue
+                print(f'[{label}]: {kind} rejected (OneBotActionRejected) and no eligible non-quiet fallback group; recorded without retry loop')
+                return False, f'rejected_no_fallback:{kind}'
+            except asyncio.TimeoutError:
+                print(f'[{label}]: {kind} receipt unknown (TimeoutError); stopping fallback to prevent duplicate delivery')
+                return False, f'timeout_unknown:{kind}'
+            except Exception as error:
+                print(f'[{label} failed]:', kind, type(error).__name__)
+                return False, f'error:{kind}:{type(error).__name__}'
+        return False, 'no_target'
+
+    def _record_delivery(self, store, key, aliases, max_size=2000, keep_size=1500, status=''):
         stamp = datetime.now(SHANGHAI).isoformat()
-        store[key] = stamp
+        value = f'{stamp}|{status}' if status else stamp
+        store[key] = value
         for alias in aliases:
-            store[alias] = stamp
+            store[alias] = value
         if len(store) > max_size:
             init_mark = store.get('_initialized')
             trimmed = dict(list(store.items())[-keep_size:])
@@ -1324,43 +1393,37 @@ class Extensions:
             for uid, region in list(self.b.regions_data.items()):
                 if not matches_province(region, event):
                     continue
-                target = self._personal_alert_target(uid, ws)
-                if target is None:
+                if not self._personal_alert_targets(uid, ws):
                     continue
-                kind, group_id = target
                 key = f'{uid}:{event["id"]}'
                 aliases = [f'{uid}:{identifier}' for identifier in dedup_ids]
                 if any(alias in self.earthquake_deliveries for alias in aliases):
                     continue
-                if kind == 'group' and group_id in broadcast_groups:
-                    self._record_delivery(self.earthquake_deliveries, key, aliases)
-                    await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
-                    continue
                 label = 'Earthquake warning reference' if is_warning else 'Post-event earthquake report (not a warning)'
-                if kind == 'private':
-                    message = (
-                        f'{label}: {event["time"]}, {event["location"]}, M{event["magnitude"]} '
-                        f'(matches your saved province). Source: {event["source"]}. '
-                        f'A province-level match does not establish shaking at your location. '
-                        f'If you feel shaking, prioritize safety and follow local official notices. '
-                        f'This bot does not provide a reliable countdown.'
-                    )
-                else:
-                    message = (
-                        f'{label}: {event["time"]}, M{event["magnitude"]} in a matching province-level region. '
-                        f'Source: {event["source"]}. A province-level match does not establish shaking at your location. '
-                        f'If you feel shaking, prioritize safety and follow local official notices. '
-                        f'This bot does not provide a reliable countdown.'
-                    )
+                private_msg = (
+                    f'{label}: {event["time"]}, {event["location"]}, M{event["magnitude"]} '
+                    f'(matches your saved province). Source: {event["source"]}. '
+                    f'A province-level match does not establish shaking at your location. '
+                    f'If you feel shaking, prioritize safety and follow local official notices. '
+                    f'This bot does not provide a reliable countdown.'
+                )
+                group_msg = (
+                    f'{label}: {event["time"]}, M{event["magnitude"]} in a matching province-level region. '
+                    f'Source: {event["source"]}. A province-level match does not establish shaking at your location. '
+                    f'If you feel shaking, prioritize safety and follow local official notices. '
+                    f'This bot does not provide a reliable countdown.'
+                )
                 # Persist the attempt first; unknown receipts must not trigger repeated mentions.
-                self._record_delivery(self.earthquake_deliveries, key, aliases)
+                self._record_delivery(self.earthquake_deliveries, key, aliases, status='pending')
                 await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
-                try:
-                    await self.send(ws, kind, group_id, int(uid), message)
+                delivered, outcome = await self._deliver_personal_alert(
+                    ws, uid, private_msg=private_msg, group_msg=group_msg,
+                    skip_groups=broadcast_groups, label='Earthquake personal care',
+                )
+                self._record_delivery(self.earthquake_deliveries, key, aliases, status=outcome)
+                await self.b.save_json_data_async('earthquake_deliveries.json', self.earthquake_deliveries)
+                if delivered:
                     sent_count += 1
-                    print('[Earthquake personal care]: Delivery attempted via', kind)
-                except Exception as error:
-                    print('[Earthquake personal care failed]:', kind, type(error).__name__)
         return sent_count
 
     async def earthquake_monitor(self):
@@ -1400,8 +1463,7 @@ class Extensions:
             location = region.get('location', '') if isinstance(region, dict) else ''
             if not location:
                 continue
-            target = self._personal_alert_target(uid, ws)
-            if target is None:
+            if not self._personal_alert_targets(uid, ws):
                 continue
             matched = match_china_alerts(
                 fresh,
@@ -1426,37 +1488,31 @@ class Extensions:
                     seen_types.add(pair)
                     deduped.append(alert)
             aliases = [f'{uid}:{a["id"]}' for a in eligible]
-            self._record_delivery(self.weather_alert_deliveries, aliases[0], aliases, max_size=3000, keep_size=2500)
+            self._record_delivery(self.weather_alert_deliveries, aliases[0], aliases, max_size=3000, keep_size=2500, status='pending')
             await self.b.save_json_data_async('weather_alert_deliveries.json', self.weather_alert_deliveries)
-            kind, group_id = target
-            if kind == 'private':
-                items = '; '.join(
-                    f"{a['event_en']} ({a['severity_en']}, {a['issued_time']})"
-                    for a in deduped[:3]
-                )
-                message = (
-                    f"Official CMA weather alert for {deduped[0]['area']}: {items}. "
-                    f"Source: China Meteorological Administration. Please take precautions and follow official local notices."
-                )
-            else:
-                items = '; '.join(
-                    f"{a['event_en']} ({a['severity_en']}, {a['issued_time']})"
-                    for a in deduped[:3]
-                )
-                message = (
-                    f"Official CMA weather alert for your saved area: {items}. "
-                    f"Source: China Meteorological Administration. Please take precautions and follow official local notices."
-                )
-            try:
-                await self.send(ws, kind, group_id, int(uid), message)
+            items = '; '.join(
+                f"{a['event_en']} ({a['severity_en']}, {a['issued_time']})"
+                for a in deduped[:3]
+            )
+            private_msg = (
+                f"Official CMA weather alert for {deduped[0]['area']}: {items}. "
+                f"Source: China Meteorological Administration. Please take precautions and follow official local notices."
+            )
+            group_msg = (
+                f"Official CMA weather alert for your saved area: {items}. "
+                f"Source: China Meteorological Administration. Please take precautions and follow official local notices."
+            )
+            delivered, outcome = await self._deliver_personal_alert(
+                ws, uid, private_msg=private_msg, group_msg=group_msg, label='CMA weather alert',
+            )
+            self._record_delivery(self.weather_alert_deliveries, aliases[0], aliases, max_size=3000, keep_size=2500, status=outcome)
+            await self.b.save_json_data_async('weather_alert_deliveries.json', self.weather_alert_deliveries)
+            if delivered:
                 sent_count += 1
-                print('[CMA weather alert]: Delivery attempted via', kind)
-            except Exception as error:
-                print('[CMA weather alert failed]:', kind, type(error).__name__)
         return sent_count
 
     async def weather_alert_monitor(self):
-        """Poll nationwide official CMA weather alerts every 15 minutes and notify matching bound users."""
+        """Optional background CMA weather alert monitor (not spawned by default; alerts render passively in weather cards)."""
         await asyncio.sleep(25)
         while True:
             try:
