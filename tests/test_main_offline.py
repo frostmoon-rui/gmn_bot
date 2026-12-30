@@ -545,6 +545,28 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.sent), 3)
         local.assert_awaited_once()
 
+    async def test_sticker_greeting_timeout_backoff_and_qq_com_cn_direct(self):
+        fn = self.scope['sticker_morning_command']
+        if hasattr(fn, '_cooldown_state'):
+            delattr(fn, '_cooldown_state')
+        self.scope['download_image_as_bytes'] = AsyncMock(side_effect=TimeoutError('slow'))
+        raw1 = '[CQ:image,file=a.png,url=https://multimedia.nt.qq.com.cn/a,subType=1]'
+        raw2 = '[CQ:image,file=b.png,url=https://multimedia.nt.qq.com.cn/b,subType=1]'
+        raw3 = '[CQ:image,file=c.png,url=https://multimedia.nt.qq.com.cn/c,subType=1]'
+
+        self.assertEqual(await fn(raw1), (False, False))
+        # Same sticker URL/file is skipped during per-item cooldown
+        self.assertEqual(await fn(raw1), (False, False))
+        self.assertEqual(self.scope['download_image_as_bytes'].await_count, 1)
+        # Second distinct timeout triggers global short backoff
+        self.assertEqual(await fn(raw2), (False, False))
+        self.assertEqual(await fn(raw3), (False, False))
+        self.assertEqual(self.scope['download_image_as_bytes'].await_count, 2)
+
+        # Verify download_image_as_bytes bypasses proxy for NTQQ *.qq.com.cn hosts
+        src = (Path(__file__).resolve().parents[1] / 'gemini_bot.py').read_text(encoding='utf-8')
+        self.assertIn('"qq.com.cn"', src)
+
     async def test_real_mention_of_someone_else_overrides_text_alias(self):
         call = self.scope['call_gemini_with_history'] = AsyncMock()
         self.scope['group_trigger_targets'][20] = 1

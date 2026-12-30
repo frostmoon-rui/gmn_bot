@@ -921,9 +921,9 @@ async def download_image_as_bytes(raw_url: str, report_error: bool = True, *, fo
         req = urllib.request.Request(clean_url, headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         })
-        # Connect directly to official Tencent/QQ media hosts to avoid local proxy rewriting and 400/403 errors.
+        # Connect directly to official Tencent/QQ media hosts (incl. NTQQ qq.com.cn) to avoid proxy timeouts/rewriting.
         host = (urllib.parse.urlsplit(clean_url).hostname or '').lower()
-        is_qq_domain = any(host == domain or host.endswith('.' + domain) for domain in ["qq.com", "qpic.cn", "qlogo.cn", "gtimg.cn", "tencent.com"])
+        is_qq_domain = any(host == domain or host.endswith('.' + domain) for domain in ("qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn", "gtimg.cn", "tencent.com"))
         if is_qq_domain or not TARGET_PROXY:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         else:
@@ -1719,14 +1719,44 @@ async def sticker_morning_command(raw):
     sticker = next((image for image in extract_image_segments(raw) if is_sticker_image(image)), None)
     if sticker is None:
         return False, False
+    state = getattr(sticker_morning_command, "_cooldown_state", None)
+    if state is None:
+        state = {"urls": {}, "streak": 0, "global_until": 0.0}
+        sticker_morning_command._cooldown_state = state
+    now = time.monotonic()
+    if now < state["global_until"]:
+        return False, False
+    cache_key = str(sticker.get("file") or sticker.get("url") or "").strip()[:200]
+    if cache_key and now < state["urls"].get(cache_key, 0.0):
+        return False, False
     try:
         async with asyncio.timeout(8):
-            blob, mime = await download_image_as_bytes(sticker["url"])
+            blob, mime = await download_image_as_bytes(sticker["url"], report_error=False)
             if blob and is_sticker_image(sticker, mime, blob):
                 from vision_answer import local_text
                 text = await local_text(blob, background=True)
+                state["streak"] = 0
+                state["global_until"] = 0.0
+                if cache_key:
+                    state["urls"].pop(cache_key, None)
                 return morning_command(text or "")
+            state["streak"] = 0
+            state["global_until"] = 0.0
     except Exception as error:
+        if cache_key:
+            expired = [k for k, until in state["urls"].items() if until <= now]
+            for k in expired:
+                state["urls"].pop(k, None)
+            if len(state["urls"]) >= 256:
+                state["urls"].pop(next(iter(state["urls"])))
+            state["urls"][cache_key] = now + 300.0
+        if isinstance(error, TimeoutError):
+            state["streak"] += 1
+            if state["streak"] >= 2:
+                delay = min(300.0, 60.0 * state["streak"])
+                state["global_until"] = now + delay
+                print(f"[Sticker greeting unavailable]: TimeoutError (backing off {int(delay)}s)")
+                return False, False
         print("[Sticker greeting unavailable]:", type(error).__name__)
     return False, False
 

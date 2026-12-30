@@ -116,7 +116,8 @@ class GeminiRoute:
             # Give Helium/Hydrogen another chance on the next turn after an isolated outage.
             if name in CHAT_PRIMARY_ORDER and self.failures[key] == 1:
                 return
-            delay = min(30, 5 * self.failures[key])
+            count = self.failures[key]
+            delay = 5 * count if count <= 2 else min(120, 15 * (count - 1))
         else:
             return
         self.cooldown[key] = time.monotonic() + delay
@@ -168,8 +169,9 @@ class GeminiRoute:
         if opts.get('response_modalities'):
             return await self._free(model, contents, opts, 7, check, 'generation')
         last_error = None
+        is_passive = passive_turn.get()
         free_order = CHAT_PRIMARY_ORDER if model in CHAT_PRIMARY_ORDER else (model,)
-        free_timeout = 4 if structured else 8
+        free_timeout = 4 if structured else (6 if is_passive else 8)
         for candidate in free_order:
             if self.cooldown.get((candidate, kind), 0) <= time.monotonic():
                 try:
@@ -204,7 +206,7 @@ class GeminiRoute:
                     return RoutedReply(reply, early)
 
         paid_prompt = compact_history(contents, prompt) if not structured else prompt
-        if paid_prompt and not passive_turn.get():
+        if paid_prompt and not is_passive:
             for paid_model, paid_label in ((HELIUM, 'paid-helium'), (HYDROGEN, 'paid-hydrogen')):
                 paid_key = paid_label, kind
                 if self.cooldown.get(paid_key, 0) > time.monotonic():
@@ -225,9 +227,11 @@ class GeminiRoute:
 
         candidates = sorted((n for n in pool if n != early), key=lambda n: n != self.preferred_flash.get(kind))
         ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]
-        for name in ready[:1 if structured else 2]:
+        flash_limit = 1 if (structured or is_passive) else 2
+        flash_timeout = 4 if structured else (5 if is_passive else 7)
+        for name in ready[:flash_limit]:
             try:
-                reply = await self._free(name, contents, opts, 4 if structured else 7, check, kind)
+                reply = await self._free(name, contents, opts, flash_timeout, check, kind)
             except Exception as error:
                 last_error = error
                 continue
@@ -244,8 +248,9 @@ class GeminiRoute:
         request = system + ('\nReturn JSON only.' if structured else '') + '\n' + prompt
         started = time.monotonic()
         try:
+            mimo_timeout = 6 if structured else (8 if is_passive else 15)
             answer = await asyncio.wait_for(
-                self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), 6 if structured else 15)
+                self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), mimo_timeout)
             result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
         except Exception as error:
             self._record(('mimo', kind), started, error)

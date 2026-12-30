@@ -174,3 +174,44 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.kwargs['model'] for c in self.raw.await_args_list],
                          [HELIUM, HYDROGEN, 'gemini-3.6-flash', 'gemini-3.5-flash-lite',
                           HELIUM, HYDROGEN, 'gemini-3.5-flash-lite'])
+
+    async def test_sustained_timeouts_escalate_cooldown_and_reset_on_recovery(self):
+        route = self.route(TimeoutError(), TimeoutError(), TimeoutError(), TimeoutError(), NS(text='ok'))
+        now = 100.0
+        with patch('gemini_route.time', NS(monotonic=lambda: now)):
+            route._record((HELIUM, 'chat'), now, TimeoutError())  # 1st: no cooldown
+            self.assertNotIn((HELIUM, 'chat'), route.cooldown)
+            route._record((HELIUM, 'chat'), now, TimeoutError())  # 2nd: 10s
+            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 10.0)
+            route._record((HELIUM, 'chat'), now, TimeoutError())  # 3rd: 30s
+            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 30.0)
+            route._record((HELIUM, 'chat'), now, TimeoutError())  # 4th: 45s
+            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 45.0)
+            for _ in range(10):
+                route._record((HELIUM, 'chat'), now, TimeoutError())
+            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 120.0)  # capped
+            route._record((HELIUM, 'chat'), now, None)  # recovered
+            self.assertNotIn((HELIUM, 'chat'), route.cooldown)
+            self.assertEqual(route.failures[(HELIUM, 'chat')], 0)
+
+    async def test_passive_turn_uses_tight_budgets_and_single_flash_without_paid(self):
+        from gemini_route import passive_turn
+        route = self.route(TimeoutError(), TimeoutError(), TimeoutError())
+        recorded_timeouts = []
+
+        async def fake_wait_for(coro, timeout):
+            recorded_timeouts.append(timeout)
+            return await coro
+
+        guard = passive_turn.set(True)
+        try:
+            with patch('paid_gemini.generate_paid') as paid, \
+                    patch('gemini_route.asyncio.wait_for', side_effect=fake_wait_for):
+                result = await route.generate_content(model=HELIUM, contents='casual chat')
+        finally:
+            passive_turn.reset(guard)
+        self.assertEqual(result.provider, 'mimo')
+        paid.assert_not_called()
+        self.assertEqual(recorded_timeouts, [6, 6, 5, 8])
+        self.assertEqual([c.kwargs['model'] for c in self.raw.await_args_list],
+                         [HELIUM, HYDROGEN, 'gemini-3.6-flash'])
