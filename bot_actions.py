@@ -329,14 +329,26 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
             IdempotentDeliveryGuard,
             RecoveryEngine,
             TaskPlanner,
+            build_delivery_token,
             default_host_registry,
         )
         engine = getattr(ext, 'recovery_engine', None) or RecoveryEngine(default_host_registry())
+        journal = getattr(ext, 'delivery_journal', None)
+        target_id = group if kind == 'group' else user
         ctx = ExecutionContext(user_goal=args['text'], original_tool='speak', original_args=args, chat_scope=(kind, group, user))
-        guard = IdempotentDeliveryGuard(ctx)
+        guard = IdempotentDeliveryGuard(ctx, journal=journal)
+        delivery_key = build_delivery_token(
+            "bot_speak", kind=kind, target=target_id, event=event, text=args['text'], fallback_id=ctx.task_id
+        )
         step = TaskPlanner.single_step('speak', args, engine.registry)[0]
 
         async def _primary_speak(a, _ctx):
+            prior_state = guard.state_of(delivery_key)
+            if prior_state == DeliveryState.CONFIRMED:
+                res = await guard.send_once(delivery_key, send_record, ws, kind, target_id, None)
+                return res.receipt
+            if prior_state == DeliveryState.UNKNOWN:
+                raise DeliveryUncertainError("Prior speech delivery status is unknown in journal; skipping duplicate")
             try:
                 audio_path, _ = await capability(bot, "edge_tts", synthesize_voice)(a['text'])
             except Exception as exc:
@@ -345,7 +357,7 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
                 raise DefiniteSendFailure("TTS synthesis returned no audio")
             try:
                 res = await guard.send_once(
-                    "speak_delivery", send_record, ws, kind, group if kind == 'group' else user, audio_path
+                    delivery_key, send_record, ws, kind, target_id, audio_path
                 )
             finally:
                 try:
@@ -359,7 +371,7 @@ async def dispatch(bot, action, event, ws, *, master=False, whitelist=False, gro
             raise DeliveryFailedError(f"Voice delivery failed ({res.detail})")
 
         async def _local_text_fallback(a, _ctx):
-            res = await guard.send_once("speak_delivery", reply, a['text'])
+            res = await guard.send_once(delivery_key, reply, a['text'])
             if res.confirmed:
                 return res.receipt
             if res.state == DeliveryState.UNKNOWN:

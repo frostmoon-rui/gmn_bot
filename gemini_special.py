@@ -184,29 +184,43 @@ async def run(bot, ws, event, job, raw, messages):
             with tempfile.TemporaryDirectory(prefix='gmn-media-', ignore_cleanup_errors=True) as folder:
                 root = Path(folder)
                 if model == SPEAK:
-                    from tool_recovery import DeliveryState, classify_delivery_exception, classify_delivery_receipt
+                    from tool_recovery import (
+                        DeliveryState,
+                        ExecutionContext,
+                        IdempotentDeliveryGuard,
+                        build_delivery_token,
+                    )
                     from tts_voice import synthesize_voice, send_record
+                    target_id = group if kind == 'group' else user
+                    journal = getattr(getattr(bot, 'extensions', None), 'delivery_journal', None)
+                    ctx = ExecutionContext(user_goal=prompt, original_tool='speak', original_args={'text': prompt}, chat_scope=(kind, group, user))
+                    guard = IdempotentDeliveryGuard(ctx, journal=journal)
+                    delivery_key = build_delivery_token(
+                        "special_speak", kind=kind, target=target_id, event=event, text=prompt, fallback_id=ctx.task_id
+                    )
+                    prior_state = guard.state_of(delivery_key)
+                    if prior_state == DeliveryState.CONFIRMED:
+                        res = await guard.send_once(delivery_key, send_record, ws, kind, target_id, None)
+                        return res.receipt
+                    if prior_state == DeliveryState.UNKNOWN:
+                        return None
                     clip, _ = await synthesize_voice(prompt)
                     if not clip:
-                        return await send(prompt)
+                        res = await guard.send_once(delivery_key, send, prompt)
+                        return res.receipt if res.confirmed else None
                     try:
-                        receipt = await send_record(ws, kind, group if kind == 'group' else user, clip)
-                    except Exception as error:
-                        state, _ = classify_delivery_exception(error)
-                        if state == DeliveryState.FAILED:
-                            return await send(prompt)
-                        # UNKNOWN delivery state (timeout / mid-flight disconnect): do not duplicate!
-                        return None
+                        res = await guard.send_once(delivery_key, send_record, ws, kind, target_id, clip)
                     finally:
                         try:
                             clip.unlink(missing_ok=True)
                         except OSError:
                             pass
-                    state, _, _ = classify_delivery_receipt(receipt)
-                    if state == DeliveryState.CONFIRMED:
-                        return receipt
-                    if state == DeliveryState.FAILED:
-                        return await send(prompt)
+                    if res.confirmed:
+                        return res.receipt
+                    if res.state == DeliveryState.FAILED:
+                        fb = await guard.send_once(delivery_key, send, prompt)
+                        return fb.receipt if fb.confirmed else None
+                    # UNKNOWN delivery state (timeout / async / ack-without-message_id / disconnect): do not duplicate!
                     return None
                 if model == VOICE:
                     source = media_source(original, '')

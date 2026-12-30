@@ -144,11 +144,16 @@ def classify_delivery_receipt(receipt) -> tuple[DeliveryState, str, str]:
     if isinstance(receipt, (list, tuple)):
         if not receipt:
             return DeliveryState.FAILED, "", "empty_receipt_list"
-        # A receipt list is confirmed only if at least one element is a confirmed receipt.
+        # A receipt list is confirmed if any element is confirmed; if none confirmed and any is UNKNOWN, stay UNKNOWN.
+        unknown_hit = None
         for item in receipt:
             st, mid, det = classify_delivery_receipt(item)
             if st == DeliveryState.CONFIRMED:
                 return st, mid, det
+            if st == DeliveryState.UNKNOWN and unknown_hit is None:
+                unknown_hit = (st, mid, det)
+        if unknown_hit is not None:
+            return unknown_hit
         return DeliveryState.FAILED, "", "unconfirmed_receipt_list"
     if not isinstance(receipt, dict):
         return DeliveryState.FAILED, "", "unsupported_receipt_type"
@@ -173,10 +178,38 @@ def classify_delivery_receipt(receipt) -> tuple[DeliveryState, str, str]:
             return DeliveryState.UNKNOWN, msg_id, "onebot_async_unconfirmed"
         return DeliveryState.CONFIRMED, msg_id, "onebot_confirmed"
 
-    # Server returned status ok/async + retcode 0 without a message_id -> delivery uncertain (UNKNOWN).
+    # Server returned status ok/async (or explicit retcode 0 without failed status) missing message_id -> UNKNOWN.
     if status is not None and str(status).lower() in ("ok", "async") and receipt.get("retcode", 0) == 0:
         return DeliveryState.UNKNOWN, "", "ack_without_message_id"
+    if "retcode" in receipt and receipt.get("retcode") == 0 and status is None:
+        return DeliveryState.UNKNOWN, "", "ack_without_message_id"
     return DeliveryState.FAILED, "", "missing_message_id_and_ack"
+
+
+def build_delivery_token(
+    channel: str,
+    *,
+    kind: str,
+    target,
+    event: dict | None = None,
+    text: str = "",
+    fallback_id: str = "",
+) -> str:
+    """Build a deterministic, bounded idempotency token preserving event identity across restarts."""
+    event = event if isinstance(event, dict) else {}
+    norm_text = " ".join(str(text or "").strip().split())
+    text_hash = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()[:16]
+    event_id = ""
+    for field_name in ("delivery_token", "message_id", "echo", "event_id"):
+        val = event.get(field_name)
+        if val is not None and str(val).strip():
+            event_id = str(val).strip()[:48]
+            break
+    scope = f"{str(channel)[:24]}:{str(kind)[:12]}:{str(target)[:24]}"
+    if event_id:
+        return f"{scope}:ev:{event_id}:{text_hash}"
+    req = str(fallback_id or uuid.uuid4().hex[:12])[:24]
+    return f"{scope}:req:{req}:{text_hash}"
 
 
 def classify_delivery_exception(exc: BaseException) -> tuple[DeliveryState, str]:
@@ -219,6 +252,8 @@ class DeliveryJournal:
         self.db_path = Path(db_path) if db_path else None
         self.max_rows = max_rows
         self._initialized = False
+        self._recovered = False
+        self._inflight: dict[str, asyncio.Future] = {}
 
     def _connect(self):
         db = sqlite3.connect(self.db_path, timeout=15)
@@ -280,6 +315,7 @@ class DeliveryJournal:
 
     def recover_incomplete(self, *, now: float | None = None) -> list[str]:
         """Transition any SENDING rows left behind by a crashed process into UNKNOWN."""
+        self._recovered = True
         if self.db_path is None or not self.db_path.is_file():
             return []
         self._ensure_db()
@@ -689,8 +725,8 @@ class IdempotentDeliveryGuard:
     def __init__(self, context: ExecutionContext, *, journal: DeliveryJournal | None = None):
         self.context = context
         self.journal = journal
-        self._inflight: dict[str, asyncio.Future] = {}
-        if self.journal is not None:
+        self._inflight: dict[str, asyncio.Future] = journal._inflight if journal is not None else {}
+        if self.journal is not None and not getattr(self.journal, "_recovered", False):
             self.journal.recover_incomplete()
 
     def state_of(self, token: str) -> DeliveryState:
@@ -732,11 +768,15 @@ class IdempotentDeliveryGuard:
         current_state = self.state_of(token)
         rec = self.context.deliveries.get(token)
         if current_state == DeliveryState.CONFIRMED and rec is not None:
+            restored_receipt = rec.receipt
+            if restored_receipt is None and rec.message_id:
+                mid_val = int(rec.message_id) if rec.message_id.lstrip("-").isdigit() else rec.message_id
+                restored_receipt = {"message_id": mid_val}
             return DeliveryResult(
                 token=token,
                 state=DeliveryState.CONFIRMED,
                 confirmed=True,
-                receipt=rec.receipt,
+                receipt=restored_receipt,
                 message_id=rec.message_id,
                 detail=rec.detail or "already_confirmed",
                 deduplicated=True,

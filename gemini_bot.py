@@ -2854,8 +2854,11 @@ async def handle_message_event(ws, data):
     if (not restrained and autonomy_plan is not None and not is_random_chime and not has_explicit_notebook
             and msg_type == "private"):
         from tts_voice import emotional_reply, requested_voice
-        voice_receipts = await emotional_reply(ws, msg_type, group_id if msg_type == "group" else user_id,
-                                               voice_text, cleaned_msg, explicit=requested_voice(cleaned_msg))
+        voice_receipts = await emotional_reply(
+            ws, msg_type, group_id if msg_type == "group" else user_id,
+            voice_text, cleaned_msg, explicit=requested_voice(cleaned_msg),
+            journal=getattr(extensions, "delivery_journal", None), event=data,
+        )
         if voice_receipts is not None:
             pacing = None
     timing = {'pacing': pacing} if pacing is not None else {}
@@ -2893,9 +2896,12 @@ async def handle_message_event(ws, data):
                 mood = await tone(data, learner, autonomy_plan or SimpleNamespace(warmth=0), spoken, cleaned_msg, is_random_chime)
                 if mood in ("heated", "joy", "surprise", "requested") and current():
                     from tts_voice import emotional_reply
-                    result = await emotional_reply(ws, "group", group_id, spoken, cleaned_msg,
-                                                   mood=None if mood == "requested" else mood, valid=current,
-                                                   explicit=mood == "requested")
+                    result = await emotional_reply(
+                        ws, "group", group_id, spoken, cleaned_msg,
+                        mood=None if mood == "requested" else mood, valid=current,
+                        explicit=mood == "requested",
+                        journal=getattr(extensions, "delivery_journal", None), event=data,
+                    )
                     if result is not None:
                         from attention_learning import message_id
                         return [message_id(r) if isinstance(r, dict) else r for r in result]

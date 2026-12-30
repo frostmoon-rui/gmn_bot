@@ -28,10 +28,13 @@ for entry in (str(HOST_ROOT), str(HOST_ROOT / "tools"), str(AUTONOMY_SRC)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
-import autonomy_dev
 import context_budget
 import evolution_queue as eq
 import queue_worker
+if os.name == "nt":
+    import autonomy_dev
+else:
+    autonomy_dev = None
 from gmn_autonomy import ActiveLearningRuntime, HostEvent
 from gmn_autonomy.infra.desires import DAY, list_proposals, ranked
 
@@ -81,6 +84,7 @@ class CodexP01AndE2ERoundtripTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(second, third)
 
+    @unittest.skipIf(os.name != "nt", "autonomy_dev desktop runner is Windows-only")
     def test_full_three_roundtrip_sqlite_to_bare_git_to_worker_to_model_context(self):
         """Full 3-roundtrip simulated pipeline covering open/legacy/forged/PII/corrupt/duplicate/race cases."""
         with TemporaryDirectory() as tmp:
@@ -326,6 +330,7 @@ class CodexP01AndE2ERoundtripTests(unittest.TestCase):
                 eq.LOG.removeHandler(handler)
                 eq.LOG.setLevel(prev_level)
 
+    @unittest.skipIf(os.name != "nt", "autonomy_dev desktop runner is Windows-only")
     def test_legacy_queue_without_proposals_key_loads_and_roundtrips_cleanly(self):
         """Legacy queue.json (pre-v0.4.0 without 'proposals' key) must load and reserve cleanly."""
         with TemporaryDirectory() as tmp:

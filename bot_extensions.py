@@ -98,11 +98,13 @@ class Extensions:
         self.food_atlas_gate = asyncio.Semaphore(1)
         self.website_times = {}
         root = Path(__file__).resolve().parent
-        from tool_recovery import RecoveryEngine, RecoveryExperienceStore, default_host_registry
+        from tool_recovery import DeliveryJournal, RecoveryEngine, RecoveryExperienceStore, default_host_registry
         self.recovery_engine = RecoveryEngine(
             default_host_registry(),
             RecoveryExperienceStore(root / 'tool_recovery_experience.sqlite3'),
         )
+        self.delivery_journal = DeliveryJournal(root / 'tool_delivery_journal.sqlite3')
+        self.delivery_journal.recover_incomplete()
         self.admins = getattr(bot, 'admins', None) or AdminRegistry(root, getattr(bot, 'MASTER_QQ', int(setting('MASTER_QQ', 0))))
         self.food = FoodCommands(root, self.amap.client)
         self.earthquakes = EarthquakeFeed()

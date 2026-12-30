@@ -351,11 +351,21 @@ class AutonomyBridge:
                                     pass
                             return None
                         if audio_path is not None:
-                            # Only fall back to text on a definite pre-delivery failure; never duplicate
-                            # on timeout/mid-flight disconnect/ambiguous receipt.
+                            # Only fall back to text on a definite pre-delivery failure or explicit rejection;
+                            # never duplicate on timeout/mid-flight disconnect/async/ambiguous receipt.
                             try:
                                 receipt = await deliver(ws, candidate, audio_path)
-                                print("[Outreach voice]", candidate.kind, "confirmed" if receipt else "unconfirmed")
+                                if isinstance(receipt, dict) and (
+                                    receipt.get("suppressed") is True
+                                    or (receipt.get("retcode") not in (None, 0))
+                                    or str(receipt.get("status") or "").lower() == "failed"
+                                ):
+                                    if permitted(candidate):
+                                        return await deliver(ws, candidate, text)
+                                    return None
+                                from tool_recovery import DeliveryState, classify_delivery_receipt
+                                st, _, _ = classify_delivery_receipt(receipt)
+                                print("[Outreach voice]", candidate.kind, "confirmed" if st == DeliveryState.CONFIRMED else "unconfirmed")
                                 return receipt
                             except Exception as error:
                                 from tool_recovery import DeliveryState, classify_delivery_exception

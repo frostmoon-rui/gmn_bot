@@ -55,7 +55,7 @@ def sanitize(rows):
             or key in scores
             or type(score) not in (int, float)
             or not math.isfinite(score)
-            or not 0 < score <= 1000000
+            or not 0 < score <= 1_000_000
         ):
             raise ValueError("Invalid aggregate")
         if key.startswith("open_") and callable(validate_open):

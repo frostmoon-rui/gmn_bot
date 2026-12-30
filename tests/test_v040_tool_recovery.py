@@ -573,6 +573,232 @@ class DeliveryStateMachineTests(unittest.IsolatedAsyncioTestCase):
             await gemini_special.run(bot, ws_to, ev, gemini_special.parse("tts do not duplicate"), "", {})
         self.assertEqual(sent_texts, [])
 
+    async def test_codex_r3_production_onebot_uncertain_receipts_never_duplicate_fallback(self):
+        """Codex R3 Blocker #1: empty data, missing message_id, and async OneBot receipts NEVER fall back to text."""
+        import bot_actions
+        import gemini_special
+        import json
+        import tts_voice as voice
+        from bot_runtime import OneBotSocket
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+
+        uncertain_envelopes = [
+            ("empty_data_dict", {"status": "ok", "retcode": 0, "data": {}}),
+            ("null_data", {"status": "ok", "retcode": 0, "data": None}),
+            ("missing_data_key", {"status": "ok", "retcode": 0}),
+            ("missing_message_id", {"status": "ok", "retcode": 0, "data": {"info": "queued"}}),
+            ("zero_message_id", {"status": "ok", "retcode": 0, "data": {"message_id": 0}}),
+            ("async_no_data", {"status": "async", "retcode": 0}),
+            ("async_with_mid", {"status": "async", "retcode": 0, "data": {"message_id": 888}}),
+        ]
+
+        with TemporaryDirectory() as tmp:
+            for idx, (label, envelope) in enumerate(uncertain_envelopes, start=1):
+                with self.subTest(case=label):
+                    wire_frames = []
+                    sock = None
+
+                    class AutoReplyRawWS:
+                        async def send(self, raw_payload):
+                            frame = json.loads(raw_payload)
+                            wire_frames.append(frame)
+                            sock.accept_response(dict(envelope, echo=frame["echo"]))
+
+                        async def close(self):
+                            pass
+
+                    sock = OneBotSocket(AutoReplyRawWS(), {}, timeout=2)
+                    sock.self_id = 42
+                    journal = tr.DeliveryJournal(Path(tmp) / f"journal_{idx}.sqlite3")
+                    journal.recover_incomplete()
+
+                    text_fallbacks = []
+
+                    async def track_text_send(ws_arg, kind, group, user, text):
+                        text_fallbacks.append(text)
+                        return {"message_id": 9999}
+
+                    ext = NS(
+                        send=track_text_send,
+                        recovery_engine=tr.RecoveryEngine(tr.default_host_registry()),
+                        delivery_journal=journal,
+                    )
+                    bot = NS(extensions=ext, autonomy_bridge=None)
+                    event = {"message_type": "private", "user_id": 700 + idx, "message_id": 5000 + idx}
+                    fake_clip = NS(resolve=lambda: Path("fake_r3.mp3").resolve(), unlink=lambda **kw: None)
+
+                    # 1. Production path: bot_actions.dispatch('speak')
+                    with patch("tts_voice.synthesize_voice", new=AsyncMock(return_value=(fake_clip, "edge"))):
+                        out_dispatch = await bot_actions.dispatch(
+                            bot, {"tool": "speak", "args": {"text": f"Hello {label}"}}, event, sock
+                        )
+                    self.assertIsNone(out_dispatch)
+                    self.assertEqual(text_fallbacks, [], f"{label} triggered duplicate text fallback in bot_actions!")
+                    self.assertEqual(len(wire_frames), 1)
+
+                    tok_speak = tr.build_delivery_token(
+                        "bot_speak", kind="private", target=700 + idx, event=event, text=f"Hello {label}"
+                    )
+                    saved = journal.load(tok_speak)
+                    self.assertIsNotNone(saved)
+                    self.assertEqual(saved.state, tr.DeliveryState.UNKNOWN)
+
+                    # 2. Production path: gemini_special.run(SPEAK)
+                    ev_special = {"message_type": "private", "user_id": 800 + idx, "message_id": 6000 + idx}
+                    with patch("tts_voice.synthesize_voice", new=AsyncMock(return_value=(fake_clip, "edge"))):
+                        out_special = await gemini_special.run(
+                            bot, sock, ev_special, gemini_special.parse(f"tts {label}"), "", {}
+                        )
+                    self.assertIsNone(out_special)
+                    self.assertEqual(text_fallbacks, [], f"{label} triggered duplicate text fallback in gemini_special!")
+                    self.assertEqual(len(wire_frames), 2)
+
+                    # 3. Production path: tts_voice.emotional_reply
+                    ev_emo = {"message_type": "private", "user_id": 900 + idx, "message_id": 7000 + idx}
+                    with patch.object(voice, "_DELIVERIES", {}), \
+                            patch.object(voice, "synthesize_voice", new=AsyncMock(return_value=(fake_clip, "edge"))):
+                        out_emo = await voice.emotional_reply(
+                            sock, "private", 900 + idx, f"Hooray {label}!", "",
+                            explicit=True, journal=journal, event=ev_emo,
+                        )
+                    # Must return [] (not None!) so gemini_bot blocks text fallback!
+                    self.assertEqual(out_emo, [], f"{label} returned None in emotional_reply, allowing duplicate text!")
+                    self.assertEqual(len(wire_frames), 3)
+
+    async def test_codex_r3_production_speech_journal_survives_restart_and_prevents_replay(self):
+        """Codex R3 Blocker #2: DeliveryJournal is wired into production speech dispatch, survives restart, and preserves idempotency."""
+        import bot_actions
+        import gemini_special
+        import json
+        import tts_voice as voice
+        from bot_runtime import OneBotSocket
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            jpath = Path(tmp) / "prod_delivery_journal.sqlite3"
+            event_crash = {"message_type": "private", "user_id": 55, "message_id": 88001}
+            event_done = {"message_type": "private", "user_id": 56, "message_id": 88002}
+            event_emo = {"message_type": "private", "user_id": 57, "message_id": 88003}
+            event_reject = {"message_type": "private", "user_id": 58, "message_id": 88004}
+
+            # 1. Simulate abrupt crash while bot_actions.dispatch('speak') was mid-SENDING.
+            journal_before = tr.DeliveryJournal(jpath)
+            crash_tok = tr.build_delivery_token(
+                "bot_speak", kind="private", target=55, event=event_crash, text="Crash safety check"
+            )
+            journal_before.save(tr.DeliveryRecord(
+                token=crash_tok, state=tr.DeliveryState.SENDING, attempts=1, detail="in_flight"
+            ))
+
+            # 2. Fresh restart: new DeliveryJournal recovers SENDING -> UNKNOWN.
+            journal_after = tr.DeliveryJournal(jpath)
+            recovered = journal_after.recover_incomplete()
+            self.assertEqual(recovered, [crash_tok])
+
+            wire_frames = []
+            text_fallbacks = []
+            sock = None
+            next_reply = {"status": "ok", "retcode": 0, "data": {"message_id": 9101}}
+
+            class ScriptedRawWS:
+                async def send(self, raw_payload):
+                    frame = json.loads(raw_payload)
+                    wire_frames.append(frame)
+                    sock.accept_response(dict(next_reply, echo=frame["echo"]))
+
+                async def close(self):
+                    pass
+
+            sock = OneBotSocket(ScriptedRawWS(), {}, timeout=2)
+            sock.self_id = 42
+
+            async def ext_text_send(ws_arg, kind, group, user, text):
+                text_fallbacks.append((user, text))
+                return {"message_id": 9200 + len(text_fallbacks)}
+
+            ext = NS(
+                send=ext_text_send,
+                recovery_engine=tr.RecoveryEngine(tr.default_host_registry()),
+                delivery_journal=journal_after,
+            )
+            bot = NS(extensions=ext, autonomy_bridge=None)
+            synth_mock = AsyncMock(return_value=(NS(resolve=lambda: Path("fake_j.mp3").resolve(), unlink=lambda **kw: None), "edge"))
+
+            # A) Replayed dispatch for crashed event MUST NOT call TTS, WS, or text fallback!
+            with patch("tts_voice.synthesize_voice", new=synth_mock):
+                res_crash = await bot_actions.dispatch(
+                    bot, {"tool": "speak", "args": {"text": "Crash safety check"}}, event_crash, sock
+                )
+            self.assertIsNone(res_crash)
+            synth_mock.assert_not_awaited()
+            self.assertEqual(wire_frames, [])
+            self.assertEqual(text_fallbacks, [])
+
+            # B) Confirmed dispatch persists CONFIRMED to SQLite; replay after restart returns cached receipt with ZERO extra sends!
+            with patch("tts_voice.synthesize_voice", new=synth_mock):
+                res_ok1 = await bot_actions.dispatch(
+                    bot, {"tool": "speak", "args": {"text": "Say once"}}, event_done, sock
+                )
+            self.assertEqual(res_ok1, {"message_id": 9101})
+            self.assertEqual(len(wire_frames), 1)
+            self.assertEqual(synth_mock.await_count, 1)
+
+            journal_restarted = tr.DeliveryJournal(jpath)
+            journal_restarted.recover_incomplete()
+            ext_restarted = NS(
+                send=ext_text_send,
+                recovery_engine=tr.RecoveryEngine(tr.default_host_registry()),
+                delivery_journal=journal_restarted,
+            )
+            bot_restarted = NS(extensions=ext_restarted, autonomy_bridge=None)
+            with patch("tts_voice.synthesize_voice", new=synth_mock):
+                res_ok2 = await bot_actions.dispatch(
+                    bot_restarted, {"tool": "speak", "args": {"text": "Say once"}}, event_done, sock
+                )
+            self.assertEqual(res_ok2, {"message_id": 9101})
+            self.assertEqual(len(wire_frames), 1)  # Zero duplicate wire send!
+            self.assertEqual(synth_mock.await_count, 1)  # Zero redundant TTS synthesis!
+
+            # C) emotional_reply persists CONFIRMED to SQLite; replay skips both TTS and wire send!
+            with patch.object(voice, "_DELIVERIES", {}), \
+                    patch.object(voice, "synthesize_voice", new=synth_mock):
+                emo1 = await voice.emotional_reply(
+                    sock, "private", 57, "Hooray persisted!", "", explicit=True,
+                    journal=journal_restarted, event=event_emo,
+                )
+                emo2 = await voice.emotional_reply(
+                    sock, "private", 57, "Hooray persisted!", "", explicit=True,
+                    journal=journal_restarted, event=event_emo,
+                )
+            self.assertEqual(emo1, [{"message_id": 9101}])
+            self.assertEqual(emo2, [{"message_id": 9101}])
+            self.assertEqual(len(wire_frames), 2)
+            self.assertEqual(synth_mock.await_count, 2)
+
+            # D) Explicit NapCat rejection (retcode 1200) -> definite FAILED -> falls back to text ONCE & persists CONFIRMED!
+            next_reply = {"status": "failed", "retcode": 1200, "wording": "voice blocked"}
+            with patch("tts_voice.synthesize_voice", new=synth_mock):
+                res_fb = await bot_actions.dispatch(
+                    bot_restarted, {"tool": "speak", "args": {"text": "Reject then text"}}, event_reject, sock
+                )
+            self.assertEqual(res_fb, {"message_id": 9201})
+            self.assertEqual(text_fallbacks, [(58, "Reject then text")])
+            # Replaying after text fallback confirmed MUST NOT resend text!
+            with patch("tts_voice.synthesize_voice", new=synth_mock):
+                res_fb2 = await bot_actions.dispatch(
+                    bot_restarted, {"tool": "speak", "args": {"text": "Reject then text"}}, event_reject, sock
+                )
+            self.assertEqual(res_fb2, {"message_id": 9201})
+            self.assertEqual(len(text_fallbacks), 1)
+
+            # E) Verify Extensions.__init__ wires real DeliveryJournal on SQLite in production.
+            import bot_extensions as be_mod
+            source_be = Path(be_mod.__file__).read_text(encoding="utf-8")
+            self.assertIn("self.delivery_journal = DeliveryJournal(", source_be)
+            self.assertIn("self.delivery_journal.recover_incomplete()", source_be)
+
 
 if __name__ == "__main__":
     unittest.main()

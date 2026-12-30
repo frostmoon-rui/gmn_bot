@@ -87,9 +87,27 @@ def requested_voice(request):
         r"^(?:(?:please )?(?:reply by voice|send (?:me )?a voice message|answer by voice)\b)", text, re.I))
 
 
-async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=None, explicit=False):
+async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=None, explicit=False, journal=None, delivery_token=None, event=None):
     """Return None for text fallback, or a receipt list after a voice attempt."""
+    from tool_recovery import (
+        DeliveryState,
+        ExecutionContext,
+        IdempotentDeliveryGuard,
+        build_delivery_token,
+    )
     text = " ".join(reply.replace("[SPLIT]", " ").split())
+    ctx = ExecutionContext(user_goal=text, original_tool="speak", original_args={"text": text}, chat_scope=(kind, target, target))
+    guard = IdempotentDeliveryGuard(ctx, journal=journal)
+    token = delivery_token or build_delivery_token(
+        "emotional_voice", kind=kind, target=target, event=event, text=text, fallback_id=ctx.task_id
+    )
+    prior_state = guard.state_of(token)
+    if prior_state == DeliveryState.CONFIRMED:
+        res = await guard.send_once(token, send_record, ws, kind, target, None)
+        return [res.receipt] if res.receipt is not None else []
+    if prior_state == DeliveryState.UNKNOWN:
+        print("[TTS delivery uncertain (journal)]:", kind)
+        return []
     if not reserve_voice(kind, target, text, request, mood=mood, outreach=explicit):
         return None
     try:
@@ -103,27 +121,16 @@ async def emotional_reply(ws, kind, target, reply, request, *, mood=None, valid=
     try:
         if valid and not valid():
             return []
-        receipt = await send_record(ws, kind, target, path)
-        from tool_recovery import DeliveryState, classify_delivery_receipt
-        state, _, detail = classify_delivery_receipt(receipt)
-        if state == DeliveryState.CONFIRMED:
+        res = await guard.send_once(token, send_record, ws, kind, target, path)
+        if res.confirmed:
             print("[TTS sent]:", kind, mood or emotion(text))
-            return [receipt]
-        if state == DeliveryState.FAILED:
-            # Explicit failure or empty/false receipt: safe to fall back to ordinary text.
-            print("[TTS send rejected]:", detail, kind)
+            return [res.receipt]
+        if res.state == DeliveryState.FAILED:
+            # Explicit failure or rejected receipt: safe to fall back to ordinary text.
+            print("[TTS send rejected]:", res.detail, kind)
             return None
-        # UNKNOWN state (e.g., ack without message_id): do not duplicate with a text fallback.
-        print("[TTS delivery uncertain]:", detail, kind)
-        return []
-    except Exception as exc:
-        from tool_recovery import DeliveryState, classify_delivery_exception
-        state, detail = classify_delivery_exception(exc)
-        if state == DeliveryState.FAILED:
-            print("[TTS send failed]:", detail, kind)
-            return None
-        # Delivery may have succeeded even if the acknowledgement was lost; block duplicate text fallback.
-        print("[TTS send uncertain]:", detail, kind)
+        # UNKNOWN state (timeout / async / ack without message_id / disconnect): do not duplicate with a text fallback.
+        print("[TTS delivery uncertain]:", res.detail, kind)
         return []
     finally:
         try:

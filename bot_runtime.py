@@ -122,6 +122,29 @@ class OneBotActionRejected(RuntimeError):
     """NapCat returned an explicit failed action receipt."""
 
 
+_SEND_ACTIONS = frozenset({
+    'send_group_msg',
+    'send_private_msg',
+    'send_msg',
+    'send_group_forward_msg',
+    'send_private_forward_msg',
+})
+
+
+def _has_valid_message_id(data):
+    if not isinstance(data, dict):
+        return False
+    mid = data.get('message_id')
+    if type(mid) is bool or mid is None:
+        return False
+    if type(mid) is int:
+        return mid != 0
+    if isinstance(mid, str):
+        cleaned = mid.strip()
+        return bool(cleaned and cleaned != '0' and cleaned.lstrip('-').isdigit())
+    return False
+
+
 class OneBotSocket:
     def __init__(self, raw, message_ids, timeout=12, message_cache=None, image_policy=None, group_account=None, private_ignored=None, group_text_observer=None):
         self.raw = raw
@@ -178,9 +201,22 @@ class OneBotSocket:
         try:
             await self.raw.send(json.dumps(data, ensure_ascii=False))
             reply = await asyncio.wait_for(future, self.timeout if receipt_timeout is None else receipt_timeout)
-            if reply.get('status') != 'ok' or reply.get('retcode', 0) != 0:
+            status = str(reply.get('status') or '').lower()
+            retcode = reply.get('retcode', 0)
+            if status not in {'ok', 'async'} or retcode != 0:
                 raise OneBotActionRejected('NapCat operation failed, retcode=' + str(reply.get('retcode', 'unknown')))
-            return reply.get('data')
+            raw_data = reply.get('data')
+            if status == 'async':
+                envelope = {'status': 'async', 'retcode': 0}
+                if isinstance(raw_data, dict):
+                    envelope.update({k: v for k, v in raw_data.items() if k not in {'status', 'retcode'}})
+                return envelope
+            if action in _SEND_ACTIONS and not _has_valid_message_id(raw_data):
+                envelope = {'status': 'ok', 'retcode': 0}
+                if isinstance(raw_data, dict):
+                    envelope.update({k: v for k, v in raw_data.items() if k not in {'status', 'retcode'}})
+                return envelope
+            return raw_data
         except asyncio.TimeoutError:
             print('[Send receipt timed out]:', data.get('action'), 'Delivery status unknown, do not resend immediately')
             raise
