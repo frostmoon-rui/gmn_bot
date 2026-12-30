@@ -135,6 +135,7 @@ class SourceVerificationTests(unittest.TestCase):
 
 
 class QueueConcurrencyAndShutdownTests(unittest.TestCase):
+    @patch.dict("os.environ", {"GIT_CONFIG_COUNT": "0"})
     def test_concurrent_two_pc_claim_only_one_winner_and_zombie_lease_reclaim(self):
         """Scenario 19: Two PCs racing to claim via bare Git remote produce exactly 1 winner; expired lease is reclaimable."""
         git_bin = eq.resolve_git()

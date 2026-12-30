@@ -23,8 +23,7 @@ import unittest
 from unittest.mock import patch
 
 HOST_ROOT = Path(__file__).resolve().parents[1]
-AUTONOMY_SRC = HOST_ROOT.with_name("gmn_bot_autonomy") / "src"
-for entry in (str(HOST_ROOT), str(HOST_ROOT / "tools"), str(AUTONOMY_SRC)):
+for entry in (str(HOST_ROOT), str(HOST_ROOT / "tools")):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
@@ -36,7 +35,9 @@ if os.name == "nt":
 else:
     autonomy_dev = None
 from gmn_autonomy import ActiveLearningRuntime, HostEvent
-from gmn_autonomy.infra.desires import DAY, list_proposals, ranked
+from gmn_autonomy.infra import desires
+from gmn_autonomy.infra.desires import DAY, ranked
+list_proposals = getattr(desires, "list_proposals", None)
 
 
 def _init_bare_queue_repo(root: Path, initial_state: dict | None = None) -> Path:
@@ -64,7 +65,9 @@ def _init_bare_queue_repo(root: Path, initial_state: dict | None = None) -> Path
     return bare
 
 
+@patch.dict("os.environ", {"GIT_CONFIG_COUNT": "0"})
 class CodexP01AndE2ERoundtripTests(unittest.TestCase):
+    @unittest.skipUnless(callable(list_proposals), "Requires proposal API")
     def test_codex_p0_1_exact_minimal_reproduction_is_idempotent(self):
         """Exact Codex P0-1 minimal reproduction: second sanitize_proposals() call must succeed and equal first."""
         first = eq.sanitize_proposals([{
@@ -85,6 +88,7 @@ class CodexP01AndE2ERoundtripTests(unittest.TestCase):
         self.assertEqual(second, third)
 
     @unittest.skipIf(os.name != "nt", "autonomy_dev desktop runner is Windows-only")
+    @unittest.skipUnless(callable(list_proposals), "Requires proposal API")
     def test_full_three_roundtrip_sqlite_to_bare_git_to_worker_to_model_context(self):
         """Full 3-roundtrip simulated pipeline covering open/legacy/forged/PII/corrupt/duplicate/race cases."""
         with TemporaryDirectory() as tmp:
@@ -381,3 +385,19 @@ class CodexP01AndE2ERoundtripTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LegacyExportTests(unittest.TestCase):
+    def test_old_api_preserves_known_wishes_only(self):
+        rows = [dict(key='tool_recovery', score=2), dict(key='open_test', score=1)]
+        with TemporaryDirectory() as tmp, patch.object(desires, 'ranked', return_value=rows), \
+                patch.object(desires, 'list_proposals', None, create=True), \
+                patch.object(desires, 'validate_external_proposal', None, create=True):
+            path = Path(tmp) / 'fixture.db'
+            with closing(sqlite3.connect(path)) as db:
+                for sql in ('SELECT 1', 'CREATE TABLE autonomy_desire_proposals(id INTEGER)'):
+                    db.execute(sql)
+                    wishes, proposals, rejected = eq.build_export_payload(path, 1)
+                    self.assertEqual(wishes, [rows[0]])
+                    self.assertFalse(proposals)
+                    self.assertTrue(rejected)

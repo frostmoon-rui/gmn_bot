@@ -242,7 +242,10 @@ def build_export_payload(db_path, account, *, now=None):
 
     Prevents any unaudited or Layer-2-rejected open_* capability_key from leaking through wishes.
     """
-    from gmn_autonomy.infra.desires import list_proposals, ranked, validate_external_proposal
+    from gmn_autonomy.infra import desires
+    ranked = desires.ranked
+    list_proposals = getattr(desires, "list_proposals", None)
+    validate_external_proposal = getattr(desires, "validate_external_proposal", None)
 
     ts = time.time() if now is None else float(now)
     with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
@@ -250,7 +253,7 @@ def build_export_payload(db_path, account, *, now=None):
             db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomy_desire_proposals'").fetchone()
         )
         rows = ranked(db, int(account), ts, limit=None)
-        raw_proposals = list_proposals(db, int(account), include_resolved=False) if has_prop_table else []
+        raw_proposals = list_proposals(db, int(account), include_resolved=False) if has_prop_table and callable(list_proposals) else []
 
     rejected = []
     positive_rows = [row for row in rows if row.get("score", 0) > 0]
@@ -280,7 +283,8 @@ def build_export_payload(db_path, account, *, now=None):
                 rejected.append({"index": -1, "reasons": ("unaudited_open_wish_blocked",)})
                 LOG.warning("Blocked unaudited open wish from queue export (unaudited_open_wish_blocked)")
                 continue
-            if not has_prop_table and validate_external_proposal({"capability_key": key}) is None:
+            if not has_prop_table and (not callable(validate_external_proposal) or
+                                       validate_external_proposal({"capability_key": key}) is None):
                 rejected.append({"index": -1, "reasons": ("invalid_legacy_open_wish_blocked",)})
                 LOG.warning("Blocked invalid legacy open wish from queue export (invalid_legacy_open_wish_blocked)")
                 continue

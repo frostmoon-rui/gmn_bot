@@ -64,8 +64,10 @@ class AutonomyBridge:
             from gmn_autonomy import ActiveLearningRuntime
             from gmn_autonomy.adapters.gmn_host_adapter import GmnHostAdapter
 
+            import inspect
+            if 'privacy_caller' not in inspect.signature(ActiveLearningRuntime).parameters:
+                options.pop('privacy_caller', None)
             if draw is not None:
-                import inspect
                 from role_bindings import bindings
                 sig = inspect.signature(ActiveLearningRuntime).parameters
                 if "decision_caller" in sig:
@@ -73,8 +75,6 @@ class AutonomyBridge:
                         options.setdefault("vision_caller", vision)
                     for key, provider in bindings(options.get("review_caller"), draw).items():
                         options.setdefault(key, provider)
-                if "privacy_caller" not in sig:
-                    options.pop("privacy_caller", None)
             runtime = await ActiveLearningRuntime.open(database, model, **options)
             # The background review has its own deadline, independent of live chat.
             router = getattr(runtime.social, "review_router", None)
