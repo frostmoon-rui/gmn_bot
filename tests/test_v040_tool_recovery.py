@@ -589,6 +589,7 @@ class DeliveryStateMachineTests(unittest.IsolatedAsyncioTestCase):
             ("missing_data_key", {"status": "ok", "retcode": 0}),
             ("missing_message_id", {"status": "ok", "retcode": 0, "data": {"info": "queued"}}),
             ("zero_message_id", {"status": "ok", "retcode": 0, "data": {"message_id": 0}}),
+            ("async_nonzero", {"status": "async", "retcode": 1}),
             ("async_no_data", {"status": "async", "retcode": 0}),
             ("async_with_mid", {"status": "async", "retcode": 0, "data": {"message_id": 888}}),
         ]
@@ -802,3 +803,66 @@ class DeliveryStateMachineTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AtomicJournalTests(unittest.IsolatedAsyncioTestCase):
+    def test_atomic_claim_after_two_stale_reads(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'race.db'
+            journals = [tr.DeliveryJournal(path) for _ in range(2)]
+            for journal in journals:
+                journal.recover_incomplete()
+            barrier = Barrier(2)
+
+            def race(journal):
+                self.assertIsNone(journal.load('same'))
+                barrier.wait(timeout=5)
+                return journal.claim(tr.DeliveryRecord('same', tr.DeliveryState.SENDING))
+
+            with ThreadPoolExecutor(2) as pool:
+                claims = list(pool.map(race, journals))
+            self.assertEqual(claims.count(None), 1)
+            self.assertEqual(tr.DeliveryJournal(path).recover_incomplete(), ['same'])
+            self.assertEqual(journals[0].claim(tr.DeliveryRecord('same')).state, tr.DeliveryState.UNKNOWN)
+
+    async def test_independent_claims_and_restart(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'journal.db'
+            def guard():
+                return tr.IdempotentDeliveryGuard(tr.ExecutionContext('test', 'speak'),
+                                                  journal=tr.DeliveryJournal(path))
+            first, second = guard(), guard()
+            entered, release = asyncio.Event(), asyncio.Event()
+            async def send():
+                entered.set()
+                await release.wait()
+                return {"message_id": 9}
+            sender = AsyncMock(side_effect=send)
+            task = asyncio.create_task(first.send_once('token', sender))
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertTrue((await asyncio.wait_for(second.send_once('token', sender), 2)).blocked_retry)
+            release.set()
+            self.assertTrue((await task).confirmed)
+            self.assertTrue((await guard().send_once('token', sender)).confirmed)
+            sender.assert_awaited_once()
+
+    async def test_commit_lock_resolves_shared_waiter(self):
+        import sqlite3
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp:
+            journal = tr.DeliveryJournal(Path(tmp) / 'journal.db')
+            guard = tr.IdempotentDeliveryGuard(tr.ExecutionContext('test', 'speak'), journal=journal)
+            async def send():
+                await asyncio.sleep(0)
+                return {"message_id": 9}
+            sender = AsyncMock(side_effect=send)
+            with patch.object(journal, 'save', side_effect=sqlite3.OperationalError('database is locked')):
+                results = await asyncio.wait_for(asyncio.gather(
+                    guard.send_once('token', sender), guard.send_once('token', sender)), 2)
+            self.assertTrue(all(r.blocked_retry for r in results))
+            self.assertTrue(results[1].shared_inflight)
+            self.assertFalse(journal._inflight)
+            self.assertEqual(journal.load('token').state, tr.DeliveryState.SENDING)
+            sender.assert_awaited_once()

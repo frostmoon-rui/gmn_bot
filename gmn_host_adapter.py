@@ -355,24 +355,19 @@ class AutonomyBridge:
                             # never duplicate on timeout/mid-flight disconnect/async/ambiguous receipt.
                             try:
                                 receipt = await deliver(ws, candidate, audio_path)
-                                if isinstance(receipt, dict) and (
-                                    receipt.get("suppressed") is True
-                                    or (receipt.get("retcode") not in (None, 0))
-                                    or str(receipt.get("status") or "").lower() == "failed"
-                                ):
-                                    if permitted(candidate):
-                                        return await deliver(ws, candidate, text)
-                                    return None
                                 from tool_recovery import DeliveryState, classify_delivery_receipt
                                 st, _, _ = classify_delivery_receipt(receipt)
                                 print("[Outreach voice]", candidate.kind, "confirmed" if st == DeliveryState.CONFIRMED else "unconfirmed")
-                                return receipt
                             except Exception as error:
                                 from tool_recovery import DeliveryState, classify_delivery_exception
                                 err_state, _ = classify_delivery_exception(error)
                                 if err_state == DeliveryState.FAILED and permitted(candidate):
                                     return await deliver(ws, candidate, text)
                                 raise
+                            # Keep fallback out of the voice try block: a text failure must not send twice.
+                            if st == DeliveryState.FAILED and receipt and permitted(candidate):
+                                return await deliver(ws, candidate, text)
+                            return receipt
                     return await deliver(ws, candidate, text)
 
             try:

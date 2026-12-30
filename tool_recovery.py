@@ -159,6 +159,8 @@ def classify_delivery_receipt(receipt) -> tuple[DeliveryState, str, str]:
         return DeliveryState.FAILED, "", "unsupported_receipt_type"
     if not receipt:
         return DeliveryState.FAILED, "", "empty_receipt_dict"
+    if str(receipt.get("status", "")).lower() == "async":
+        return DeliveryState.UNKNOWN, "", "onebot_async_unconfirmed"
     if receipt.get("suppressed") is True:
         return DeliveryState.FAILED, "", "suppressed_by_policy"
     if "retcode" in receipt:
@@ -174,8 +176,6 @@ def classify_delivery_receipt(receipt) -> tuple[DeliveryState, str, str]:
     if not msg_id and isinstance(receipt.get("data"), dict):
         msg_id = _valid_message_id(receipt["data"].get("message_id"))
     if msg_id:
-        if status is not None and str(status).lower() == "async":
-            return DeliveryState.UNKNOWN, msg_id, "onebot_async_unconfirmed"
         return DeliveryState.CONFIRMED, msg_id, "onebot_confirmed"
 
     # Server returned status ok/async (or explicit retcode 0 without failed status) missing message_id -> UNKNOWN.
@@ -265,7 +265,15 @@ class DeliveryJournal:
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db, db:
-            db.execute("PRAGMA journal_mode=WAL")
+            # Concurrent first opens can race before SQLite applies busy_timeout.
+            for attempt in range(5):
+                try:
+                    db.execute("PRAGMA journal_mode=WAL").fetchone()
+                    break
+                except sqlite3.OperationalError as exc:
+                    if attempt == 4 or getattr(exc, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
             db.executescript(self.SCHEMA)
         self._initialized = True
 
@@ -289,6 +297,28 @@ class DeliveryJournal:
             updated_at=float(row[5]),
         )
 
+    def claim(self, record: DeliveryRecord):
+        """Return a blocking record or durably reserve this token before sending."""
+        if self.db_path is None:
+            return None
+        self._ensure_db()
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,message_id,attempts FROM tool_delivery_journal WHERE token=?",
+                (record.token,),
+            ).fetchone()
+            if row:
+                state = DeliveryState(row[0])
+                if state not in (DeliveryState.PENDING, DeliveryState.FAILED):
+                    return DeliveryRecord(record.token, state, message_id=row[1], attempts=row[2])
+                record.attempts = row[2] + 1
+            db.execute(
+                "INSERT OR REPLACE INTO tool_delivery_journal(token,state,attempts,updated_at) VALUES(?,?,?,?)",
+                (record.token, DeliveryState.SENDING.value, record.attempts, record.updated_at),
+            )
+        return None
+
     def save(self, record: DeliveryRecord) -> None:
         if self.db_path is None:
             return
@@ -308,7 +338,7 @@ class DeliveryJournal:
                  int(record.attempts), float(record.updated_at)),
             )
             db.execute(
-                """DELETE FROM tool_delivery_journal WHERE rowid NOT IN (
+                """DELETE FROM tool_delivery_journal WHERE state != 'sending' AND rowid NOT IN (
                    SELECT rowid FROM tool_delivery_journal ORDER BY updated_at DESC LIMIT ?)""",
                 (self.max_rows,),
             )
@@ -781,7 +811,7 @@ class IdempotentDeliveryGuard:
                 detail=rec.detail or "already_confirmed",
                 deduplicated=True,
             )
-        if current_state == DeliveryState.UNKNOWN and rec is not None:
+        if current_state in (DeliveryState.UNKNOWN, DeliveryState.SENDING) and rec is not None:
             return DeliveryResult(
                 token=token,
                 state=DeliveryState.UNKNOWN,
@@ -802,61 +832,52 @@ class IdempotentDeliveryGuard:
             attempts=attempts,
             updated_at=now,
         )
-        self.context.deliveries[token] = rec
         if self.journal is not None:
-            self.journal.save(rec)
+            existing = self.journal.claim(rec)
+            if existing is not None:
+                confirmed = existing.state == DeliveryState.CONFIRMED
+                return DeliveryResult(
+                    token=token, state=DeliveryState.CONFIRMED if confirmed else DeliveryState.UNKNOWN,
+                    confirmed=confirmed, message_id=existing.message_id, deduplicated=True,
+                    receipt={"message_id": existing.message_id} if confirmed else None,
+                    blocked_retry=not confirmed, detail="journal_already_claimed",
+                )
+        self.context.deliveries[token] = rec
 
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         self._inflight[token] = fut
         try:
-            raw_receipt = await sender(*args, **kwargs)
-            new_state, msg_id, detail = receipt_checker(raw_receipt)
-            rec.state = new_state
-            rec.receipt = raw_receipt
-            rec.message_id = msg_id
-            rec.detail = detail
+            cancelled = None
+            try:
+                rec.receipt = await sender(*args, **kwargs)
+                rec.state, rec.message_id, rec.detail = receipt_checker(rec.receipt)
+            except (Exception, asyncio.CancelledError) as exc:
+                rec.state, rec.detail = classify_delivery_exception(exc)
+                if isinstance(exc, asyncio.CancelledError):
+                    cancelled = exc
             rec.updated_at = float(self.context.clock())
             if self.journal is not None:
-                self.journal.save(rec)
+                try:
+                    self.journal.save(rec)
+                except sqlite3.Error:
+                    # SENDING remains durable. Never retry a possibly delivered message.
+                    rec.state, rec.detail = DeliveryState.UNKNOWN, "journal_commit_uncertain"
+                    rec.receipt, rec.message_id = None, ""
             result = DeliveryResult(
-                token=token,
-                state=new_state,
-                confirmed=(new_state == DeliveryState.CONFIRMED),
-                receipt=raw_receipt,
-                message_id=msg_id,
-                detail=detail,
-                deduplicated=False,
-                blocked_retry=(new_state == DeliveryState.UNKNOWN),
+                token=token, state=rec.state, confirmed=rec.state == DeliveryState.CONFIRMED,
+                receipt=rec.receipt, message_id=rec.message_id, detail=rec.detail,
+                deduplicated=False, blocked_retry=rec.state == DeliveryState.UNKNOWN,
             )
-            if not fut.done():
-                fut.set_result(result)
-            return result
-        except BaseException as exc:
-            new_state, detail = classify_delivery_exception(exc)
-            rec.state = new_state
-            rec.receipt = None
-            rec.message_id = ""
-            rec.detail = detail
-            rec.updated_at = float(self.context.clock())
-            if self.journal is not None:
-                self.journal.save(rec)
-            result = DeliveryResult(
-                token=token,
-                state=new_state,
-                confirmed=False,
-                receipt=None,
-                message_id="",
-                detail=detail,
-                deduplicated=False,
-                blocked_retry=(new_state == DeliveryState.UNKNOWN),
-            )
-            if not fut.done():
-                fut.set_result(result)
-            if isinstance(exc, asyncio.CancelledError):
-                raise
+            fut.set_result(result)
+            if cancelled is not None:
+                raise cancelled
             return result
         finally:
+            if not fut.done():
+                rec.state = DeliveryState.UNKNOWN
+                fut.set_result(DeliveryResult(token=token, state=rec.state, confirmed=False,
+                                              blocked_retry=True, detail="delivery_interrupted"))
             if self._inflight.get(token) is fut:
                 self._inflight.pop(token, None)
 

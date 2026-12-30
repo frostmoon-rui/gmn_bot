@@ -203,11 +203,11 @@ class OneBotSocket:
             reply = await asyncio.wait_for(future, self.timeout if receipt_timeout is None else receipt_timeout)
             status = str(reply.get('status') or '').lower()
             retcode = reply.get('retcode', 0)
-            if status not in {'ok', 'async'} or retcode != 0:
+            if status != 'async' and (status != 'ok' or retcode != 0):
                 raise OneBotActionRejected('NapCat operation failed, retcode=' + str(reply.get('retcode', 'unknown')))
             raw_data = reply.get('data')
             if status == 'async':
-                envelope = {'status': 'async', 'retcode': 0}
+                envelope = {'status': 'async', 'retcode': retcode}
                 if isinstance(raw_data, dict):
                     envelope.update({k: v for k, v in raw_data.items() if k not in {'status', 'retcode'}})
                 return envelope

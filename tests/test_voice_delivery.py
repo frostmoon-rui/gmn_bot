@@ -62,6 +62,26 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             if count:
                 self.assertEqual(deliver.await_args.args[-1], path or "hello")
 
+    async def test_async_nonzero_outreach_never_retries_text(self):
+        socket = NS(self_id=42)
+        target = NS(kind="private", target=11)
+        receipts = []
+
+        async def outreach(account, allowed, send):
+            receipts.append(await send(target, "hello"))
+
+        bridge = AutonomyBridge(NS(outreach=outreach))
+        ack = {"status": "async", "retcode": 1}
+        deliver = AsyncMock(return_value=ack)
+        with (patch("tts_voice.reserve_voice", return_value=True),
+              patch("gmn_host_adapter.asyncio.sleep", side_effect=[None, asyncio.CancelledError()]),
+              patch("gmn_host_adapter.should_send_outreach_voice", return_value=True),
+              patch("tts_voice.synthesize_voice", return_value=(Path("speech.mp3"), "edge"))):
+            with self.assertRaises(asyncio.CancelledError):
+                await bridge.outreach_loop(lambda: socket, lambda *_: True, deliver)
+        deliver.assert_awaited_once_with(socket, target, Path("speech.mp3"))
+        self.assertEqual(receipts, [ack])
+
     async def test_incoming_turn_cancels_only_its_own_pending_voice(self):
         socket = NS(self_id=42)
         candidate = NS(kind="private", target=11)
