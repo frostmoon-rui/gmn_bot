@@ -3118,23 +3118,30 @@ async def main():
         return ws.group_enabled and features.can_interject(event, active_learning)
 
     async def deliver_outreach(ws, candidate, text):
-        if candidate.kind == "private":
-            return await deliver_candidate(ws, candidate, text)
-        event = {"self_id": ws.self_id, "group_id": candidate.target,
-                 "message_type": "group", "user_id": 0}
-        return await features.send_passive(event, active_learning,
-            lambda: deliver_candidate(ws, candidate, text))
+        from gmn_host_adapter import journal_outreach
 
-    async def deliver_candidate(ws, candidate, text):
-        if isinstance(text, Path):
-            from tts_voice import send_record
-            try:
-                receipt = await send_record(ws, candidate.kind, candidate.target, text)
-            finally:
+        async def guarded():
+            return await journal_outreach(
+                extensions.delivery_journal, autonomy_bridge.adapter.runtime.social.memory.episodes.connect,
+                candidate, lambda: deliver_candidate(ws, candidate, text))
+
+        try:
+            if candidate.kind == "private":
+                return await guarded()
+            event = {"self_id": ws.self_id, "group_id": candidate.target,
+                     "message_type": "group", "user_id": 0}
+            return await features.send_passive(event, active_learning, guarded)
+        finally:
+            if isinstance(text, Path):
                 try:
                     text.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    async def deliver_candidate(ws, candidate, text):
+        if isinstance(text, Path):
+            from tts_voice import send_record
+            receipt = await send_record(ws, candidate.kind, candidate.target, text)
             if candidate.kind == 'private':
                 return receipt
         elif candidate.kind == 'private':

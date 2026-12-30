@@ -530,6 +530,8 @@ class DeliveryStateMachineTests(unittest.IsolatedAsyncioTestCase):
         # 4. Pre-send closed socket raises closed ConnectionError -> definite FAILED
         with self.assertRaises(ConnectionError) as ctx_closed:
             await sock.send(json.dumps({"action": "send_private_msg", "params": {"user_id": 7, "message": "x"}}))
+        self.assertTrue(ctx_closed.exception.delivery_failed_before_send)
+        self.assertFalse(getattr(ctx_conn.exception, "delivery_failed_before_send", False))
         closed_state, _ = tr.classify_delivery_exception(ctx_closed.exception)
         self.assertEqual(closed_state, tr.DeliveryState.FAILED)
 

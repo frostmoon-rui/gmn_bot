@@ -384,3 +384,47 @@ class AutonomyBridge:
                 await self.adapter.heartbeat()
             except Exception as error:
                 LOG.warning("Autonomy heartbeat failed (%s)", type(error).__name__)
+
+
+def _outreach_epoch(connect, candidate):
+    """The claim UUID and generated sentence change on retry. The prior settlement does not."""
+    import hashlib
+    from contextlib import closing
+
+    scope = (candidate.account, candidate.kind, candidate.target)
+    with closing(connect()) as db:
+        row = db.execute(
+            """SELECT COALESCE(s.sent,0) FROM social_pending_delivery p
+               LEFT JOIN social_outreach_v3 s USING(bot,kind,owner)
+               WHERE p.bot=? AND p.kind=? AND p.owner=?""", scope
+        ).fetchone()
+    if row is None:
+        return None
+    return 'outreach:' + hashlib.sha256(repr((*scope, row[0])).encode()).hexdigest()
+
+
+async def journal_outreach(journal, connect, candidate, sender):
+    """Keep one durable identity across voice, fallback text and crash recovery."""
+    from tool_recovery import (DeliveryState, ExecutionContext, IdempotentDeliveryGuard,
+                               classify_delivery_receipt)
+
+    token = await asyncio.to_thread(_outreach_epoch, connect, candidate)
+    if token is None:
+        return {'suppressed': True}
+
+    def check(receipt):
+        state, mid, detail = classify_delivery_receipt(receipt)
+        if state == DeliveryState.FAILED and not (
+            isinstance(receipt, dict) and (receipt.get('suppressed') is True
+            or receipt.get('status') == 'failed' or receipt.get('retcode', 0) != 0)
+        ):
+            return DeliveryState.UNKNOWN, '', 'unconfirmed_outreach'
+        return state, mid, detail
+
+    guard = IdempotentDeliveryGuard(ExecutionContext('outreach', 'outreach'), journal=journal)
+    result = await guard.send_once(token, sender, receipt_checker=check)
+    if result.confirmed:
+        return {'message_id': result.message_id}
+    if result.state == DeliveryState.FAILED:
+        return {'status': 'failed'}
+    return {'status': 'async'}

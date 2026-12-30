@@ -118,6 +118,11 @@ async def stop_onebot_after_logout(ws, expected_account, interval=5):
         await asyncio.sleep(interval)
 
 
+class OneBotNotSent(ConnectionError):
+    """Raised before writing any frame, independently of the UI language."""
+    delivery_failed_before_send = True
+
+
 class OneBotActionRejected(RuntimeError):
     """NapCat returned an explicit failed action receipt."""
 
@@ -178,7 +183,7 @@ class OneBotSocket:
 
     async def send(self, payload, *, receipt_timeout=None):
         if self.closed:
-            raise ConnectionError('NapCat connection is closed')
+            raise OneBotNotSent('NapCat connection is closed')
         data = json.loads(payload)
         action = data.get('action', '')
         if not self.group_enabled and (
