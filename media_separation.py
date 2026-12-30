@@ -178,16 +178,23 @@ def _connect_public(url):
     port = parts.port or (443 if parts.scheme == 'https' else 80)
     addresses = tuple(dict.fromkeys(row[4][0] for row in socket.getaddrinfo(
         hostname, port, type=socket.SOCK_STREAM)))
-    if '.' in hostname and not re.fullmatch(r'[0-9.]+', hostname):
-        if addresses and all(ipaddress.ip_address(addr) in FAKE_IP_RANGE for addr in addresses):
-            # A local proxy may return synthetic IPs. Re-resolve and pin a real public address.
+    proxy = _local_http_proxy(parts.scheme)
+    if '.' in hostname and not re.fullmatch(r'[0-9.]+', hostname) and addresses:
+        parsed = [ipaddress.ip_address(addr) for addr in addresses]
+        is_fake = all(addr in FAKE_IP_RANGE for addr in parsed)
+        has_teredo = any(isinstance(addr, ipaddress.IPv6Address) and bool(addr.teredo) for addr in parsed)
+        non_teredo_ok = all(
+            public_address(str(addr)) for addr in parsed
+            if not (isinstance(addr, ipaddress.IPv6Address) and bool(addr.teredo))
+        )
+        if is_fake or (proxy and has_teredo and non_teredo_ok):
+            # A local proxy or poisoned Teredo DNS may mask public hosts. Re-resolve and pin a real public address.
             addresses = _doh_addresses(hostname)
     if not addresses or not all(public_address(addr) for addr in addresses):
         raise MediaError('source')
     target = quote(parts.path or '/', safe="/%:@!$&'()*+,;=-._~")
     if parts.query:
         target += '?' + quote(parts.query, safe="/%?:@!$&'()*+,;=-._~")
-    proxy = _local_http_proxy(parts.scheme)
     if proxy and parts.scheme == 'https':
         conn = http.client.HTTPSConnection(proxy[0], proxy[1], timeout=10, context=ssl.create_default_context())
         try:
