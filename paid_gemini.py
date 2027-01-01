@@ -21,6 +21,32 @@ class PaidBudgetExhausted(RuntimeError):
     """Reservation refused before a request was sent."""
 
 
+class HourlyBudgetExhausted(PaidBudgetExhausted):
+    """The current Beijing hour has insufficient points for this purpose."""
+
+
+_PRIORITY = ("structured", "self-review", "research-plan", "neon-answer", "argon-answer", "carbon-answer")
+
+
+def _check_hour(db, limit, meter, cost, leave):
+    # The caller holds BEGIN IMMEDIATE. Include unsettled attempts across all models.
+    raw = setting("GEMINI_PAID_HOURLY_POINTS", "auto")
+    try:
+        cap = limit * .40 if raw == "auto" else float(raw)
+    except (TypeError, ValueError):
+        raise HourlyBudgetExhausted("Invalid hourly points budget") from None
+    if not math.isfinite(cap) or cap < 0 or isinstance(raw, bool):
+        raise HourlyBudgetExhausted("Invalid hourly points budget")
+    if not cap:
+        return
+    rows = db.execute("SELECT purpose, points FROM hourly_usage WHERE hour=?", (meter[0],)).fetchall()
+    spent = sum(points for _, points in rows)
+    priority = sum(points for label, points in rows if label in _PRIORITY)
+    reserve = 0 if meter[1] in _PRIORITY else max(0, cap * .10 - priority)
+    if round(spent + cost + leave + reserve, 2) > cap:
+        raise HourlyBudgetExhausted("Hourly paid Gemini points budget reached")
+
+
 def text_points(model, inputs, outputs):
     # 600 points/USD, including a 10% margin. Thinking counts as output.
     factor = 2 if model == 'gemini-4-neon' else 1
@@ -92,6 +118,7 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, v
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
         count = row[0] if row else 0
+        hourly_leave = leave
         if protect and not vision:
             used = connection.execute("SELECT calls FROM daily_calls WHERE day=?", (day + "/vision",)).fetchone()
             leave += max(0, vision_reserve(limit) - (used[0] if used else 0))
@@ -116,6 +143,7 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, v
                 hour TEXT, purpose TEXT, model TEXT, attempts INTEGER, points REAL,
                 settled INTEGER DEFAULT 0, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
                 PRIMARY KEY(hour,purpose,model))''')
+            _check_hour(connection, limit, meter, cost, hourly_leave)
             connection.execute('''INSERT INTO hourly_usage(hour,purpose,model,attempts,points)
                 VALUES (?,?,?,1,?) ON CONFLICT(hour,purpose,model) DO UPDATE SET
                 attempts=attempts+1, points=ROUND(points+excluded.points,2)''', (*meter, cost))

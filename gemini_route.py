@@ -89,6 +89,7 @@ class GeminiRoute:
         self.stats = Counter()
         self._probing = set()
         self._recent = {}
+        self._paced = {}
         self.quota_limited = set()
         self.preferred_flash = {}
         self.aio = SimpleNamespace(models=self, aclose=getattr(client.aio, 'aclose', None))
@@ -112,8 +113,6 @@ class GeminiRoute:
             if free:
                 self._recent.clear()
                 self._close("free")
-            elif "budget" in self._probing:
-                self._close("budget")
             return
         if str(code) == "429":
             self.quota_limited.add(key)
@@ -135,7 +134,7 @@ class GeminiRoute:
                 self._recent.clear()
 
     def _open(self, key, base):
-        delay = 60 if key == "budget" else min(600, base * 2 ** min(self.failures[key], 4))
+        delay = 60 if key in ("budget", "budget-chat", "budget-json") else min(600, base * 2 ** min(self.failures[key], 4))
         self.failures[key] += 1
         self.cooldown[key] = time.monotonic() + delay
         print(f"[Model circuit] scope={self._label(key)} state=open seconds={delay}")
@@ -149,9 +148,9 @@ class GeminiRoute:
         if self.cooldown.pop(key, None) is not None:
             print(f"[Model circuit] scope={self._label(key)} state=recovered")
 
-    def _claim(self, key, shared):
+    def _claim(self, key, shared, *extra):
         # No await between readiness and reservation on the routing event loop.
-        gates = (key, shared)
+        gates = (key, shared, *extra)
         if any(g in self._probing or self.cooldown.get(g, 0) > time.monotonic() for g in gates):
             return None
         probes = {g for g in gates if g in self.cooldown}
@@ -191,7 +190,7 @@ class GeminiRoute:
         return reply
 
     async def generate_content(self, *, model, contents, config=None):
-        from paid_gemini import PaidBudgetExhausted, generate_paid
+        from paid_gemini import HourlyBudgetExhausted, PaidBudgetExhausted, generate_paid, meter_key
         if model not in (HELIUM, HYDROGEN, NEON):
             raise ValueError('Model outside Gemini 4 policy')
         opts = config if isinstance(config, dict) else vars(config) if config else {}
@@ -260,36 +259,54 @@ class GeminiRoute:
                 pool = [n for n in pool if n != reserve_name]
 
         paid_prompt = compact_history(contents, prompt) if not structured else prompt
-        if paid_prompt and not is_passive:
+        # A chat pacing refusal must not consume the structured reserve.
+        gate = "budget-json" if structured else "budget-chat"
+        if gate in self._paced and self._paced[gate] != meter_key("", "")[0]:
+            self._close(gate)
+            self._paced.pop(gate)
+        paced = gate in self._paced and self.cooldown.get(gate, 0) > time.monotonic()
+        if paid_prompt and not is_passive and not paced:
             for paid_model, paid_label in ((HELIUM, 'paid-helium'), (HYDROGEN, 'paid-hydrogen')):
                 paid_key = paid_label, kind
                 seconds = min(7, deadline - time.monotonic() - reserve)
                 if seconds < 0.25:
                     break
-                probes = self._claim(paid_key, "budget")
+                probes = self._claim(paid_key, "budget", gate)
                 if probes is None:
                     continue
                 started = time.monotonic()
                 try:
                     reply = check(await asyncio.wait_for(generate_paid(
                         self.bot, paid_model, paid_prompt, options, 'text-fallback'), seconds))
+                except HourlyBudgetExhausted as error:
+                    self._close("budget")
+                    self._record(paid_key, started, error)
+                    self._paced[gate] = meter_key("", "")[0]
+                    self._open(gate, 60)
+                    paced = True
+                    break
                 except PaidBudgetExhausted as error:
                     self._record(paid_key, started, error)
+                    self._paced.pop(gate, None)
+                    self._close(gate)
                     self._open("budget", 60)
                     break
                 except Exception as error:
-                    if "budget" in probes:
-                        self._close("budget")
+                    for probe in probes & {"budget", gate}:
+                        self._close(probe)
                     self._record(paid_key, started, error)
                     last_error = error
                 else:
+                    for probe in probes & {"budget", gate}:
+                        self._paced.pop(probe, None)
+                        self._close(probe)
                     self._record(paid_key, started)
                     return RoutedReply(reply, paid_label)
 
                 finally:
                     self._probing.difference_update(probes)
 
-        candidates = sorted(pool, key=lambda n: n != self.preferred_flash.get(kind))
+        candidates = sorted([] if paced else pool, key=lambda n: n != self.preferred_flash.get(kind))
         ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]
         for name in ready[:1 if structured or is_passive else 2]:
             reply = await attempt(name, 2 if is_passive else 4)

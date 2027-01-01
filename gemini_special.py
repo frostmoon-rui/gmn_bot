@@ -10,7 +10,7 @@ import urllib.error
 from pathlib import Path
 
 from local_settings import setting
-from paid_gemini import reserve_paid_call, meter_key
+from paid_gemini import HourlyBudgetExhausted, reserve_paid_call, meter_key
 
 DECISION = 'gemini-decision-2'
 VOICE = 'gemini-transcribe-1'
@@ -255,7 +255,7 @@ async def run(bot, ws, event, job, raw, messages):
                     target = {'group_id':group} if kind=='group' else {'user_id':user}
                     await call('send_'+kind+'_msg',dict(**target,message=[
                         dict(type='video',data=dict(file=path.as_uri()))]),120)
-    except BudgetError:
+    except (BudgetError, HourlyBudgetExhausted):
         await send(messages['budget'])
     except Exception as exc:
         print('[Gemini media]',type(exc).__name__, getattr(exc,'code',None))
