@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
@@ -104,7 +105,7 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         return GeminiRoute(NS(aio=NS(models=NS(generate_content=self.raw))), self.bot)
 
     async def test_503_paid_exhausted_flash_then_hydrogen_recovers(self):
-        route = self.route(Busy(), Busy(), NS(text='reserve'), NS(text='back'))
+        route = self.route(ValueError(), Busy(), NS(text='reserve'), NS(text='back'))
         config = {'http_options': {'timeout': 15000}}
         with patch('paid_gemini.generate_paid', side_effect=PaidBudgetExhausted('budget')) as paid:
             fallback = await route.generate_content(model=HELIUM, contents='question', config=config)
@@ -136,12 +137,12 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         paid.assert_not_called()
 
     async def test_short_backoff_and_recovery_no_replay(self):
-        route = self.route(Busy(), Busy(), TimeoutError(), TimeoutError(), NS(text='back'))
+        route = self.route(Busy(), Busy(), NS(text='back'))
         with patch('paid_gemini.generate_paid', return_value=NS(text='ok')), patch('gemini_route.time', NS(monotonic=lambda: 1)):
             for _ in range(3):
                 await route.generate_content(model=HELIUM, contents='test')
-        self.assertEqual(self.raw.await_count, 4)
-        with patch('gemini_route.time', NS(monotonic=lambda: 12)):
+        self.assertEqual(self.raw.await_count, 2)
+        with patch('gemini_route.time', NS(monotonic=lambda: 47)):
             self.assertEqual((await route.generate_content(model=HELIUM, contents='next')).text, 'back')
 
     async def test_block_and_cancellation_do_not_retry(self):
@@ -166,7 +167,7 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.raw.await_args.kwargs['model'], 'gemini-3.6-flash')
 
     async def test_second_flash_candidate_remembered_only_as_reserve(self):
-        route = self.route(Busy(), Busy(), Busy(), NS(text='ok'), Busy(), Busy(), NS(text='again'))
+        route = self.route(ValueError(), ValueError(), Busy(), NS(text='ok'), ValueError(), ValueError(), NS(text='again'))
         with patch('paid_gemini.generate_paid', side_effect=PaidBudgetExhausted('budget')):
             for _ in range(2):
                 result = await route.generate_content(model=HELIUM, contents='test')
@@ -179,17 +180,14 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         route = self.route(TimeoutError(), TimeoutError(), TimeoutError(), TimeoutError(), NS(text='ok'))
         now = 100.0
         with patch('gemini_route.time', NS(monotonic=lambda: now)):
-            route._record((HELIUM, 'chat'), now, TimeoutError())  # 1st: no cooldown
-            self.assertNotIn((HELIUM, 'chat'), route.cooldown)
-            route._record((HELIUM, 'chat'), now, TimeoutError())  # 2nd: 10s
-            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 10.0)
-            route._record((HELIUM, 'chat'), now, TimeoutError())  # 3rd: 30s
-            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 30.0)
-            route._record((HELIUM, 'chat'), now, TimeoutError())  # 4th: 45s
-            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 45.0)
+            route._record((HELIUM, 'chat'), now, TimeoutError())
+            self.assertEqual(route.cooldown[(HELIUM, 'chat')], now + 45)
+            for delay in (90, 180, 360):
+                route._record((HELIUM, 'chat'), now, TimeoutError())
+                self.assertEqual(route.cooldown[(HELIUM, 'chat')], now + delay)
             for _ in range(10):
                 route._record((HELIUM, 'chat'), now, TimeoutError())
-            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 120.0)  # capped
+            self.assertAlmostEqual(route.cooldown[(HELIUM, 'chat')], now + 600.0)  # capped
             route._record((HELIUM, 'chat'), now, None)  # recovered
             self.assertNotIn((HELIUM, 'chat'), route.cooldown)
             self.assertEqual(route.failures[(HELIUM, 'chat')], 0)
@@ -212,6 +210,75 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
             passive_turn.reset(guard)
         self.assertEqual(result.provider, 'mimo')
         paid.assert_not_called()
-        self.assertEqual(recorded_timeouts, [6, 6, 5, 8])
+        self.assertEqual(recorded_timeouts[:2], [2.5, 2.5])
+        self.assertLessEqual(recorded_timeouts[2], 8)
         self.assertEqual([c.kwargs['model'] for c in self.raw.await_args_list],
-                         [HELIUM, HYDROGEN, 'gemini-3.6-flash'])
+                         [HELIUM, HYDROGEN])
+
+    async def test_shared_congestion_single_probe_and_budget(self):
+        route = self.route(Busy(), TimeoutError(), NS(text='ok'))
+        now = 100
+        async def ask():
+            return await route.generate_content(model=HELIUM, contents='test')
+        with patch('gemini_route.time', NS(monotonic=lambda: now)), patch(
+                'paid_gemini.generate_paid', side_effect=PaidBudgetExhausted()) as paid:
+            self.assertEqual((await ask()).provider, 'mimo')
+            self.bot.call_mimo_direct_question.return_value = '{}'
+            await route.generate_content(model=HELIUM, contents='test',
+                                         config={'response_mime_type': 'application/json'})
+            self.assertEqual(self.raw.await_count, 2)
+            paid.assert_awaited_once()
+            now += 46
+            async def probe(**kwargs):
+                await asyncio.sleep(0)
+                return NS(text='ok')
+            self.raw.side_effect = probe
+            replies = await asyncio.gather(ask(), ask())
+            self.assertEqual(self.raw.await_count, 3)
+            self.assertIn('ok', [r.text for r in replies])
+            self.assertNotIn('free', route.cooldown)
+            now += 15
+            self.raw.side_effect = TimeoutError()
+            await ask()
+            self.assertEqual(paid.await_count, 2)
+
+    def test_quota_curve(self):
+        route = self.route()
+        error = Busy()
+        error.code = 429
+        with patch('gemini_route.time', NS(monotonic=lambda: 0)):
+            for delay in (120, 240, 480, 600):
+                route._record((HELIUM, 'chat'), 0, error)
+                self.assertEqual(route.cooldown[HELIUM, 'chat'], delay)
+
+    async def test_passive_deadline_includes_time_spent_on_free_calls(self):
+        from gemini_route import passive_turn
+        route = self.route(TimeoutError(), TimeoutError())
+        now = 0
+        limits = []
+
+        async def spend(coro, timeout):
+            nonlocal now
+            limits.append(timeout)
+            now += timeout
+            return await coro
+
+        guard = passive_turn.set(True)
+        try:
+            with patch('gemini_route.time', NS(monotonic=lambda: now)), patch(
+                    'gemini_route.asyncio.wait_for', side_effect=spend):
+                result = await route.generate_content(model=HELIUM, contents='chat')
+        finally:
+            passive_turn.reset(guard)
+        self.assertEqual(result.provider, 'mimo')
+        self.assertEqual(limits, [2.5, 2.5, 3])
+
+    async def test_cancelled_half_open_does_not_leak_probe(self):
+        route = self.route(asyncio.CancelledError(), NS(text='ready'))
+        route.cooldown['free'] = 0
+        with self.assertRaises(asyncio.CancelledError):
+            await route.generate_content(model=HELIUM, contents='chat')
+        self.assertFalse(route._probing)
+        reply = await route.generate_content(model=HELIUM, contents='chat')
+        self.assertEqual(reply.text, 'ready')
+        self.assertNotIn('free', route.cooldown)

@@ -87,6 +87,8 @@ class GeminiRoute:
         self.cooldown = {}
         self.failures = Counter()
         self.stats = Counter()
+        self._probing = set()
+        self._recent = {}
         self.quota_limited = set()
         self.preferred_flash = {}
         self.aio = SimpleNamespace(models=self, aclose=getattr(client.aio, 'aclose', None))
@@ -102,27 +104,72 @@ class GeminiRoute:
         code = getattr(error, 'code', None) or getattr(error, 'status_code', None)
         print('[Model route]', name, kind, status, code, elapsed, 'ms')
         self.quota_limited.discard(key)
+        if name == "mimo":
+            return  # Last resort, never suppress.
+        free = not name.startswith("paid-")
         if error is None:
-            self.failures.pop(key, None)
-            self.cooldown.pop(key, None)
+            self._close(key)
+            if free:
+                self._recent.clear()
+                self._close("free")
+            elif "budget" in self._probing:
+                self._close("budget")
             return
-        if str(code) == '429':
+        if str(code) == "429":
             self.quota_limited.add(key)
-            delay = 30
-        elif name in FLASH_RESERVE and str(code) in ('403', '404'):
-            delay = 600
-        elif str(code) in ('500', '502', '503', '504') or isinstance(error, TimeoutError):
-            self.failures[key] += 1
-            # Give Helium/Hydrogen another chance on the next turn after an isolated outage.
-            if name in CHAT_PRIMARY_ORDER and self.failures[key] == 1:
-                return
-            count = self.failures[key]
-            delay = 5 * count if count <= 2 else min(120, 15 * (count - 1))
+            base = 120
+        elif (str(code).isdigit() and 500 <= int(code) < 600) or isinstance(error, TimeoutError):
+            base = 45
+        elif name in FLASH_RESERVE and str(code) in ("403", "404"):
+            self._open(key, 600)
+            return
         else:
             return
+        self._open(key, base)
+        if free:
+            now = time.monotonic()
+            self._recent = {k: t for k, t in self._recent.items() if now - t <= 60}
+            self._recent[name] = now
+            if len(self._recent) >= 2 or "free" in self.cooldown:
+                self._open("free", base)
+                self._recent.clear()
+
+    def _open(self, key, base):
+        delay = 60 if key == "budget" else min(600, base * 2 ** min(self.failures[key], 4))
+        self.failures[key] += 1
         self.cooldown[key] = time.monotonic() + delay
+        print(f"[Model circuit] scope={self._label(key)} state=open seconds={delay}")
+
+    @staticmethod
+    def _label(key):
+        return "/".join(key) if isinstance(key, tuple) else key
+
+    def _close(self, key):
+        self.failures.pop(key, None)
+        if self.cooldown.pop(key, None) is not None:
+            print(f"[Model circuit] scope={self._label(key)} state=recovered")
+
+    def _claim(self, key, shared):
+        # No await between readiness and reservation on the routing event loop.
+        gates = (key, shared)
+        if any(g in self._probing or self.cooldown.get(g, 0) > time.monotonic() for g in gates):
+            return None
+        probes = {g for g in gates if g in self.cooldown}
+        self._probing.update(probes)
+        for gate in probes:
+            print(f"[Model circuit] scope={self._label(gate)} state=half-open")
+        return probes
 
     async def _free(self, name, contents, opts, seconds, check, kind):
+        probes = self._claim((name, kind), "free")
+        if probes is None:
+            raise TimeoutError("Free endpoint cooling down")
+        try:
+            return await self._request_free(name, contents, opts, seconds, check, kind)
+        finally:
+            self._probing.difference_update(probes)
+
+    async def _request_free(self, name, contents, opts, seconds, check, kind):
         # Avoid SDK retries inside the outer application deadline.
         config = {k: v for k, v in opts.items() if v is not None}
         http = config.get('http_options') or {}
@@ -171,72 +218,84 @@ class GeminiRoute:
         last_error = None
         is_passive = passive_turn.get()
         free_order = CHAT_PRIMARY_ORDER if model in CHAT_PRIMARY_ORDER else (model,)
-        free_timeout = 4 if structured else (6 if is_passive else 8)
+        deadline = time.monotonic() + (8 if is_passive else 14 if structured else 20)
+        reserve = 3 if is_passive else 4
+
+        async def attempt(name, cap, shared="free"):
+            nonlocal last_error
+            seconds = min(cap, deadline - time.monotonic() - (reserve if prompt else 0))
+            if seconds < 0.25:
+                return None
+            probes = self._claim((name, kind), shared)
+            if probes is None:
+                return None
+            try:
+                return await self._request_free(name, contents, opts, seconds, check, kind)
+            except Exception as error:
+                last_error = error
+            finally:
+                self._probing.difference_update(probes)
+
+        fresh = "free" not in self.cooldown
         for candidate in free_order:
-            if self.cooldown.get((candidate, kind), 0) <= time.monotonic():
-                try:
-                    reply = await self._free(candidate, contents, opts, free_timeout, check, kind)
-                except Exception as error:
-                    last_error = error
-                else:
-                    return reply if candidate == model else RoutedReply(reply, candidate)
+            reply = await attempt(candidate, 2.5 if is_passive else 4 if structured else 5)
+            if reply is not None:
+                return reply if candidate == model else RoutedReply(reply, candidate)
 
         if prompt and len(prompt) > 24000:
             latest = text_prompt(contents[-1:]) if isinstance(contents, (tuple, list)) else prompt
             prompt = latest if latest and len(latest) <= 24000 else None
         options = {k: opts[k] for k in ('system_instruction','temperature','max_output_tokens',
                     'response_mime_type') if opts.get(k) is not None}
-        # A quota rejection often affects a whole model family. Try the proven
-        # lightweight reserve once, without delaying the 503/timeout route.
         pool = flash_candidates(getattr(self.bot, 'FREE_FLASH_MODELS', ()))
-        early = None
-        quota = all((name, kind) in self.quota_limited and
-                    self.cooldown.get((name, kind), 0) > time.monotonic()
-                    for name in free_order)
-        if prompt and quota:
-            early = next((name for name in pool if 'lite' in name and
-                          self.cooldown.get((name, kind), 0) <= time.monotonic()), None)
-            if early:
-                try:
-                    reply = await self._free(early, contents, opts, 4, check, kind)
-                except Exception as error:
-                    last_error = error
-                else:
-                    self.preferred_flash[kind] = early
-                    return RoutedReply(reply, early)
+        # Quota can be model-specific. Allow one short Lite attempt, never
+        # bypass an already-open upstream gate on subsequent requests.
+        quota = all((n, kind) in self.quota_limited for n in free_order)
+        if fresh and (quota or not prompt) and "free" not in self._probing:
+            reserve_name = next((n for n in pool if not prompt or "lite" in n), None)
+            if reserve_name:
+                reply = await attempt(reserve_name, 2, "reserve")
+                if reply is not None:
+                    return RoutedReply(reply, reserve_name)
+                pool = [n for n in pool if n != reserve_name]
 
         paid_prompt = compact_history(contents, prompt) if not structured else prompt
         if paid_prompt and not is_passive:
             for paid_model, paid_label in ((HELIUM, 'paid-helium'), (HYDROGEN, 'paid-hydrogen')):
                 paid_key = paid_label, kind
-                if self.cooldown.get(paid_key, 0) > time.monotonic():
+                seconds = min(7, deadline - time.monotonic() - reserve)
+                if seconds < 0.25:
+                    break
+                probes = self._claim(paid_key, "budget")
+                if probes is None:
                     continue
                 started = time.monotonic()
                 try:
                     reply = check(await asyncio.wait_for(generate_paid(
-                        self.bot, paid_model, paid_prompt, options, 'text-fallback'), 10))
+                        self.bot, paid_model, paid_prompt, options, 'text-fallback'), seconds))
                 except PaidBudgetExhausted as error:
                     self._record(paid_key, started, error)
+                    self._open("budget", 60)
                     break
                 except Exception as error:
+                    if "budget" in probes:
+                        self._close("budget")
                     self._record(paid_key, started, error)
                     last_error = error
                 else:
                     self._record(paid_key, started)
                     return RoutedReply(reply, paid_label)
 
-        candidates = sorted((n for n in pool if n != early), key=lambda n: n != self.preferred_flash.get(kind))
+                finally:
+                    self._probing.difference_update(probes)
+
+        candidates = sorted(pool, key=lambda n: n != self.preferred_flash.get(kind))
         ready = [n for n in candidates if self.cooldown.get((n, kind), 0) <= time.monotonic()]
-        flash_limit = 1 if (structured or is_passive) else 2
-        flash_timeout = 4 if structured else (5 if is_passive else 7)
-        for name in ready[:flash_limit]:
-            try:
-                reply = await self._free(name, contents, opts, flash_timeout, check, kind)
-            except Exception as error:
-                last_error = error
-                continue
-            self.preferred_flash[kind] = name
-            return RoutedReply(reply, name)
+        for name in ready[:1 if structured or is_passive else 2]:
+            reply = await attempt(name, 2 if is_passive else 4)
+            if reply is not None:
+                self.preferred_flash[kind] = name
+                return RoutedReply(reply, name)
 
         if not prompt:
             if last_error is not None:
@@ -248,7 +307,9 @@ class GeminiRoute:
         request = system + ('\nReturn JSON only.' if structured else '') + '\n' + prompt
         started = time.monotonic()
         try:
-            mimo_timeout = 6 if structured else (8 if is_passive else 15)
+            mimo_timeout = min(6 if structured else 15, deadline - started)
+            if mimo_timeout <= 0:
+                raise TimeoutError("Route deadline reached")
             answer = await asyncio.wait_for(
                 self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), mimo_timeout)
             result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
