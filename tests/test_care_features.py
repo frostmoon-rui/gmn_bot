@@ -90,6 +90,45 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.features.observe_repeat(1, 10, text))
             self.assertFalse(self.features.observe_repeat(1, 11, text))
 
+    async def test_repeater_does_not_re_echo_same_phrase_after_gap_or_intervening_messages(self):
+        from unittest.mock import patch
+
+        clock = [1000.0]
+        with patch('bot_features.time.monotonic', side_effect=lambda: clock[0]):
+            self.assertFalse(self.features.observe_repeat(1, 10, 'still crying'))
+            self.assertTrue(self.features.observe_repeat(1, 11, 'still crying'))
+            self.features.mark_passive(1, 'repeat', 'still crying')
+
+            # 6+ minutes later (beyond 90s streak and 180s passive cooldown) with an intervening sticker:
+            clock[0] += 320.0
+            self.assertFalse(self.features.observe_repeat(1, 12, '', directed=True))
+            clock[0] += 85.0
+            self.assertFalse(self.features.observe_repeat(1, 13, 'still crying'))
+            self.assertFalse(self.features.observe_repeat(1, 14, 'still crying'))
+            self.assertTrue(self.features.repeat_active(1))
+
+            # Even after an unrelated text message, same phrase stays blocked within 1 hour:
+            clock[0] += 10.0
+            self.assertFalse(self.features.observe_repeat(1, 15, 'something else'))
+            clock[0] += 10.0
+            self.assertFalse(self.features.observe_repeat(1, 16, 'still crying'))
+            self.assertFalse(self.features.observe_repeat(1, 17, 'still crying'))
+
+            # A different group can still echo once cleanly:
+            self.assertFalse(self.features.observe_repeat(2, 20, 'still crying'))
+            self.assertTrue(self.features.observe_repeat(2, 21, 'still crying'))
+            self.features.mark_passive(2, 'repeat', 'still crying')
+
+            # In an uninterrupted slow group (>1h later, no different text), still never re-echoes:
+            clock[0] += 4000.0
+            self.assertFalse(self.features.observe_repeat(2, 22, 'still crying'))
+            self.assertFalse(self.features.observe_repeat(2, 23, 'still crying'))
+
+            # Once a different text arrives AND >1h has passed, echoing becomes eligible again:
+            self.assertFalse(self.features.observe_repeat(1, 18, 'new topic'))
+            self.assertFalse(self.features.observe_repeat(1, 19, 'still crying'))
+            self.assertTrue(self.features.observe_repeat(1, 20, 'still crying'))
+
     async def test_reminder_owner_and_receipt_failure(self):
         await self.features.command('remind me 10minutes rest', 'group', 1, 5, True)
         record = self.features.reminders[0]

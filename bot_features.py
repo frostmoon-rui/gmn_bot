@@ -269,6 +269,8 @@ def parse_reminder(text, now=None):
 
 
 class Features:
+    REPEAT_SAME_TEXT_COOLDOWN = 3600
+
     def __init__(self, bot):
         self.b = bot
         self.started = time.monotonic()
@@ -278,6 +280,8 @@ class Features:
         self.reminders = bot.load_json_data('reminders.json', [])
         self.last_passive = {}
         self.repeat_states = {}
+        self.recent_repeats = {}
+        self.last_repeated_text = {}
         self.own_group_lines = {}
         self.repeat_arrivals = {}
         self.room_generation = {}
@@ -325,17 +329,55 @@ class Features:
             return False
         now = time.monotonic()
         key = (str(group), feature)
-        interval = {'random': 180, 'repeat': 60, 'notice': 120}.get(feature, 180)
+        interval = {'random': 180, 'repeat': 180, 'notice': 120}.get(feature, 180)
         if now - self.last_passive.get(key, float('-inf')) < interval:
             return False
         if consume:
             self.mark_passive(group, feature)
         return True
 
-    def mark_passive(self, group, feature):
-        self.last_passive[(str(group), feature)] = time.monotonic()
-        if feature == 'repeat' and str(group) in self.repeat_states:
-            self.repeat_states[str(group)]['sent'] = True
+    @staticmethod
+    def _repeat_key(text):
+        cleaned = re.sub(r'[\u200b-\u200f\ufeff]', '', str(text or ''))
+        return re.sub(r'\s+', ' ', cleaned).strip()
+
+    def _record_repeat_sent(self, group, text, now):
+        norm = self._repeat_key(text)
+        if not norm:
+            return
+        key = str(group)
+        recent = vars(self).setdefault('recent_repeats', {}).setdefault(key, {})
+        for old_text, ts in list(recent.items()):
+            if now - ts >= self.REPEAT_SAME_TEXT_COOLDOWN:
+                recent.pop(old_text, None)
+        recent.pop(norm, None)
+        recent[norm] = now
+        while len(recent) > 32:
+            recent.pop(next(iter(recent)))
+        vars(self).setdefault('last_repeated_text', {})[key] = norm
+
+    def is_recent_repeat(self, group, text, now=None):
+        now = time.monotonic() if now is None else now
+        norm = self._repeat_key(text)
+        if not norm:
+            return False
+        key = str(group)
+        if vars(self).get('last_repeated_text', {}).get(key) == norm:
+            return True
+        sent_at = vars(self).get('recent_repeats', {}).get(key, {}).get(norm)
+        return sent_at is not None and (now - sent_at) < self.REPEAT_SAME_TEXT_COOLDOWN
+
+    def mark_passive(self, group, feature, text=None):
+        now = time.monotonic()
+        key = str(group)
+        self.last_passive[(key, feature)] = now
+        if feature == 'repeat':
+            current = vars(self).get('repeat_states', {}).get(key)
+            if current is not None:
+                current['sent'] = True
+            repeated = text if text is not None else (current['text'] if current is not None else None)
+            if repeated:
+                self._record_repeat_sent(key, repeated, now)
 
     def note_own_group_message(self, group, message):
         if isinstance(message, list) and any(not isinstance(part, dict) or part.get('type') not in {'text', 'at'} for part in message):
@@ -361,7 +403,7 @@ class Features:
 
     def repeat_active(self, group):
         current = self.repeat_states.get(str(group))
-        return bool(current and (current['own'] or len(current['users'])>=2)
+        return bool(current and (current['own'] or current.get('sent') or len(current['users'])>=2)
                     and time.monotonic()-current['updated']<=90)
 
     def can_interject(self, event, learner):
@@ -394,7 +436,11 @@ class Features:
             return
         previous = self.repeat_arrivals.get(key)
         same = previous and previous[0]==text and now-previous[3]<=90
-        active = self.is_own_group_line(group,text,now) or bool(same and (previous[1]!=user or previous[2]))
+        active = (
+            self.is_own_group_line(group, text, now)
+            or self.is_recent_repeat(group, text, now)
+            or bool(same and (previous[1] != user or previous[2]))
+        )
         self.repeat_arrivals[key] = (text,user,active,now)
 
     def arriving_repeat_active(self, group):
@@ -404,6 +450,10 @@ class Features:
     def observe_repeat(self, group, user, text, directed=False, trigger=False):
         """Repeat once after two different members send the same short text within 90 seconds."""
         key, now = str(group), time.monotonic()
+        norm = self._repeat_key(text)
+        last_repeated = vars(self).get('last_repeated_text', {})
+        if norm and last_repeated.get(key) not in (None, norm):
+            last_repeated.pop(key, None)
         own = self.is_own_group_line(group,text,now)
         if directed or (trigger and not own) or not text or len(text) > 200 or re.search(r'https?://|\[CQ:|[\r\n]', text):
             self.repeat_states.pop(key, None)
@@ -414,13 +464,22 @@ class Features:
         if crisis_intent(text):
             self.repeat_states.pop(key, None)
             return False
+        already_echoed = self.is_recent_repeat(group, text, now)
         previous = self.repeat_states.get(key)
-        if not previous or previous['text'] != text or now-previous['updated'] > 90:
-            previous = {'text': text, 'users': set(), 'updated': now, 'sent': False, 'own': own}
+        if not previous or self._repeat_key(previous['text']) != norm or now - previous['updated'] > 90:
+            previous = {'text': text, 'users': set(), 'updated': now, 'sent': already_echoed, 'own': own}
             self.repeat_states[key] = previous
+        elif already_echoed:
+            previous['sent'] = True
         previous['users'].add(user)
         previous['updated'] = now
-        return not previous['own'] and len(previous['users']) >= 2 and not previous['sent'] and self.allow_passive(group, 'repeat', consume=False)
+        return (
+            not previous['own']
+            and not already_echoed
+            and len(previous['users']) >= 2
+            and not previous['sent']
+            and self.allow_passive(group, 'repeat', consume=False)
+        )
 
     def notifications_enabled(self, user):
         return not self.prefs['users'].get(str(user), {}).get('dnd', False)

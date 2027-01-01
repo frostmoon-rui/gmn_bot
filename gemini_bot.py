@@ -2101,17 +2101,17 @@ async def handle_message_event(ws, data):
     current_turn = room.turn(group_id, user_id, nickname, cleaned_msg, reply_info, targets, self_id)
     formatted_current = room.encode(current_turn)
 
-    # 1. Repeat per group, independently of random interjection cooldown; record only successful sends.
+    # 1. Repeat per group, independently of random interjection cooldown; claim before send to prevent duplicate echoes.
     if msg_type == "group":
         if features.observe_repeat(group_id, user_id, cleaned_msg,
                 directed=early_greeting or meow_only or is_talking_to_me or is_talking_to_other or bool(re.search(r'\[CQ:', raw_msg)),
                 trigger=hit_keyword):
             print(f"[Member repeat] Echo -> {cleaned_msg}")
+            features.mark_passive(group_id, 'repeat', cleaned_msg)
             await ws.send(json.dumps({
                 "action": "send_group_msg",
                 "params": {"group_id": group_id, "message": [{'type': 'text', 'data': {'text': cleaned_msg}}]}
             }))
-            features.mark_passive(group_id, 'repeat')
             return
         if features.repeat_active(group_id):
             return

@@ -646,6 +646,40 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[0]['params']['group_id'], 20)
         self.assertEqual(self.sent[0]['params']['message'][0]['data']['text'], 'hahaha')
 
+    async def test_repeater_never_double_sends_after_gap_or_send_timeout(self):
+        from unittest.mock import patch
+
+        clock = [2000.0]
+        with patch('bot_features.time.monotonic', side_effect=lambda: clock[0]):
+            for user in (10, 11):
+                await self.scope['handle_message_event'](self.ws, self.event('same meme') | {'user_id': user})
+            self.assertEqual(len(self.sent), 1)
+
+            # 7 minutes later, sticker + two new members continue the exact same repeat chain
+            clock[0] += 420.0
+            await self.scope['handle_message_event'](
+                self.ws, self.event('[CQ:image,file=a.png,subType=1]') | {'user_id': 12}
+            )
+            self.scope['call_gemini_with_history'] = AsyncMock(return_value='Side comment')
+            self.scope['group_trigger_targets'][20] = 1
+            for user in (13, 14):
+                await self.scope['handle_message_event'](self.ws, self.event('same meme') | {'user_id': user})
+            self.assertEqual(len(self.sent), 1)
+            self.scope['call_gemini_with_history'].assert_not_awaited()
+
+            # Uncertain receipt (TimeoutError) on send must not allow a second echo on next user
+            attempts = 0
+            async def timeout_once(raw):
+                nonlocal attempts
+                attempts += 1
+                raise asyncio.TimeoutError()
+            self.ws.send = timeout_once
+            await self.scope['handle_message_event'](self.ws, self.event('burst') | {'user_id': 20, 'group_id': 25})
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.scope['handle_message_event'](self.ws, self.event('burst') | {'user_id': 21, 'group_id': 25})
+            await self.scope['handle_message_event'](self.ws, self.event('burst') | {'user_id': 22, 'group_id': 25})
+            self.assertEqual(attempts, 1)
+
     async def test_uncached_reply_to_bot_is_restored_from_napcat(self):
         self.ws.send = AsyncMock(return_value={'group_id': 20, 'user_id': 999,
             'sender': {'user_id': 999, 'nickname': 'Lucky Cat'}, 'message': 'Previous bot message'})
