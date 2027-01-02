@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -364,6 +365,15 @@ def _recover_login(page, context, expected):
     return _player_login_status(page, context)
 
 
+def _login_launch_timeout_ms():
+    default = 25000 if sys.platform.startswith('linux') else 15000
+    try:
+        value = int(os.environ.get('GMN_QQMUSIC_CHECK_TIMEOUT_MS', default))
+    except ValueError:
+        return default
+    return max(10000, min(value, 45000))
+
+
 def check_qqmusic_login(expected=None):
     """Check the dedicated profile without altering stored credentials or starting playback."""
     profile = qqmusic_profile()
@@ -377,7 +387,7 @@ def check_qqmusic_login(expected=None):
 
             with sync_playwright() as runtime:
                 context = runtime.chromium.launch_persistent_context(
-                    profile, **_launch_kwargs(['--disable-background-networking'], headless=True, timeout=15000),
+                    profile, **_launch_kwargs(['--disable-background-networking'], headless=True, timeout=_login_launch_timeout_ms()),
                 )
                 try:
                     return _recover_login(context.pages[0], context, expected)
