@@ -5,6 +5,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import math
+from decimal import Decimal, ROUND_CEILING
+from threading import Event
+from uuid import uuid4
 
 from local_settings import setting
 
@@ -28,23 +31,47 @@ class HourlyBudgetExhausted(PaidBudgetExhausted):
 _PRIORITY = ("structured", "self-review", "research-plan", "neon-answer", "argon-answer", "carbon-answer")
 
 
+def _units(value):
+    """Round costs up to hundredths, never round a cap or reserve in favor of chat."""
+    return int((Decimal(str(value)) * 100).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _hour_room(db, meter, cap):
+    if not cap:
+        return MONTH_POINTS * 100
+    rows = db.execute("SELECT purpose, points FROM hourly_usage WHERE hour=?", (meter[0],)).fetchall()
+    spent = sum(_units(points) for _, points in rows)
+    priority = sum(_units(points) for label, points in rows if label in _PRIORITY)
+    reserve = 0 if meter[1] in _PRIORITY else max(0, (cap + 9) // 10 - priority)
+    return cap - spent - reserve
+
+
 def _check_hour(db, limit, meter, cost, leave):
-    # The caller holds BEGIN IMMEDIATE. Include unsettled attempts across all models.
     raw = setting("GEMINI_PAID_HOURLY_POINTS", "auto")
     try:
         cap = limit * .40 if raw == "auto" else float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HourlyBudgetExhausted("Invalid hourly points budget") from None
-    if not math.isfinite(cap) or cap < 0 or isinstance(raw, bool):
+    if not 0 <= cap <= 2**53 or isinstance(raw, bool):
         raise HourlyBudgetExhausted("Invalid hourly points budget")
     if not cap:
-        return
-    rows = db.execute("SELECT purpose, points FROM hourly_usage WHERE hour=?", (meter[0],)).fetchall()
-    spent = sum(points for _, points in rows)
-    priority = sum(points for label, points in rows if label in _PRIORITY)
-    reserve = 0 if meter[1] in _PRIORITY else max(0, cap * .10 - priority)
-    if round(spent + cost + leave + reserve, 2) > cap:
+        return 0
+    units = int(Decimal(str(cap)) * 100)
+    if not units or _units(cost) + _units(leave) > _hour_room(db, meter, units):
         raise HourlyBudgetExhausted("Hourly paid Gemini points budget reached")
+    return units
+
+
+def _daily_room(db, day, limit, protect):
+    def balance(key):
+        row = db.execute("SELECT calls FROM daily_calls WHERE day=?", (key,)).fetchone()
+        return _units(row[0]) if row else 0
+
+    hold = max(0, _units(vision_reserve(limit)) - balance(day + "/vision")) if protect else 0
+    month = db.execute(
+        "SELECT calls FROM daily_calls WHERE day LIKE ? AND length(day)=10", (day[:7] + '-%',))
+    return min(int(Decimal(str(limit)) * 100) - balance(day),
+               MONTH_POINTS * 100 - sum(_units(row[0]) for row in month)) - hold
 
 
 def text_points(model, inputs, outputs):
@@ -58,23 +85,50 @@ def meter_key(purpose, model):
     return hour, purpose, model
 
 
-def settle_text(path, day, reserved, model, usage, vision=False, meter=None):
+def settle_text(path, day, reserved, model, usage, vision=False, meter=None, *, reservation_id=None):
+    """Atomically reconcile one charge against its original day, hour and purpose."""
     inputs = getattr(usage, 'prompt_token_count', None)
     total = getattr(usage, 'total_token_count', None)
-    if type(inputs) is not int or type(total) is not int or not 0 <= inputs <= total or total == 0:
+    if (type(inputs) is not int or type(total) is not int or not 0 <= inputs <= total
+            or not 0 < total <= 2**31 or type(reserved) not in (float, int)
+            or not .01 <= reserved <= MONTH_POINTS or (meter and meter[2] != model)):
         return
-    actual = text_points(model, inputs, total - inputs)
+    actual = _units(text_points(model, inputs, total - inputs))
+    held = _units(reserved)
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
-        db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
-                   (actual - reserved, day))
+        db.execute('BEGIN IMMEDIATE')
+        # An aggregate from an older installation is not proof of an outstanding charge.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paid_reservations'").fetchone():
+            return
+        # Legacy callers have no attempt ID. Fail closed if two charges look identical.
+        rows = db.execute("""SELECT rowid, daily_cap, hour_cap, protect, actual FROM paid_reservations
+            WHERE attempt IS ? AND day=? AND hour=? AND purpose=? AND model=? AND vision=? AND held=?
+            LIMIT 2""", (reservation_id, day, *(meter or ("", "", "")), vision, held)).fetchall()
+        if len(rows) != 1 or rows[0][-1] is not None:
+            return
+        rowid, limit, cap, protect, _ = rows[0]
+        delta = actual - held
+        if delta > 0:
+            # Record uncapped provider usage separately from locally admissible points.
+            room = _daily_room(db, day, limit, protect)
+            if meter:
+                room = min(room, _hour_room(db, meter, cap))
+            delta = min(delta, max(0, room))
+        db.execute("UPDATE paid_reservations SET actual=?, booked=? WHERE rowid=?",
+                   (actual, held + delta, rowid))
         if meter:
-            db.execute("""UPDATE hourly_usage SET settled=settled+1,
+            changed = db.execute("""UPDATE hourly_usage SET settled=settled+1,
                        input_tokens=input_tokens+?, output_tokens=output_tokens+?,
-                       points=ROUND(points+?,2) WHERE hour=? AND purpose=? AND model=?""",
-                       (inputs, total-inputs, actual-reserved, *meter))
-        if vision:
-            db.execute('UPDATE daily_calls SET calls=ROUND(MAX(0,calls+?),2) WHERE day=?',
-                       (actual - reserved, day + "/vision"))
+                       points=ROUND(points+?,2) WHERE hour=? AND purpose=? AND model=?
+                       AND settled<attempts AND ROUND(points*100)>=?""",
+                       (inputs, total-inputs, delta / 100, *meter, held))
+            if changed.rowcount != 1:
+                raise sqlite3.IntegrityError("Missing hourly reservation")
+        for key in (day, day + "/vision") if vision else (day,):
+            changed = db.execute("UPDATE daily_calls SET calls=ROUND(calls+?,2) WHERE day=? AND ROUND(calls*100)>=?",
+                                 (delta / 100, key, held))
+            if changed.rowcount != 1:
+                raise sqlite3.IntegrityError("Missing daily reservation")
 
 
 def vision_reserve(limit):
@@ -107,32 +161,42 @@ def needs_deep_review(payload):
         return False
 
 
-def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, vision=False, protect=False, meter=None):
+def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, vision=False,
+                      protect=False, meter=None, reservation_id=None, cancelled=None):
     """Count attempts before sending, even when an upstream response later fails."""
-    if (not all(type(x) in (int, float) and math.isfinite(x) for x in (limit, cost, leave))
-            or limit <= 0 or leave < 0 or cost < 0.01):
+    if (not all(type(x) in (int, float) and 0 <= x <= 2**53 for x in (limit, cost, leave))
+            or limit <= 0 or cost < 0.01):
         return False
+    if meter:
+        try:
+            stamp = datetime.strptime(meter[0], "%Y-%m-%d %H")
+        except (ValueError, TypeError):
+            return False
+        if stamp.strftime("%Y-%m-%d %H") != meter[0] or day and day != meter[0][:10]:
+            return False
+        day = meter[0][:10]
     day = day or datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    held = _units(cost)
+    cost = held / 100
+    protect = protect and not vision
     with closing(sqlite3.connect(path, timeout=5)) as connection, connection:
-        connection.execute('CREATE TABLE IF NOT EXISTS daily_calls (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)')
         connection.execute('BEGIN IMMEDIATE')
-        row = connection.execute('SELECT calls FROM daily_calls WHERE day=?', (day,)).fetchone()
-        count = row[0] if row else 0
-        hourly_leave = leave
-        if protect and not vision:
-            used = connection.execute("SELECT calls FROM daily_calls WHERE day=?", (day + "/vision",)).fetchone()
-            leave += max(0, vision_reserve(limit) - (used[0] if used else 0))
-        if round(count + cost + leave, 2) > limit:
+        if cancelled is not None and cancelled.is_set():
             return False
-        monthly = connection.execute(
-            'SELECT COALESCE(SUM(calls),0) FROM daily_calls WHERE day LIKE ? AND length(day)=10',
-            (day[:7] + '-%',)).fetchone()[0]
-        if round(monthly + cost + leave, 2) > MONTH_POINTS:
+        connection.execute('CREATE TABLE IF NOT EXISTS daily_calls (day TEXT PRIMARY KEY, calls INTEGER NOT NULL)')
+        if held + _units(leave) > _daily_room(connection, day, limit, protect):
             return False
-        if vision:
-            connection.execute("INSERT INTO daily_calls(day,calls) VALUES (?,?) "
-                               "ON CONFLICT(day) DO UPDATE SET calls=ROUND(calls+excluded.calls,2)",
-                               (day + "/vision", cost))
+        # The aggregate tables remain readable by existing reports. No payload or user ID.
+        connection.execute("""CREATE TABLE IF NOT EXISTS paid_reservations(
+            attempt TEXT UNIQUE, day TEXT, hour TEXT, purpose TEXT, model TEXT, vision INTEGER,
+            held INTEGER, daily_cap REAL, hour_cap INTEGER, protect INTEGER, actual INTEGER, booked INTEGER)""")
+        # Retain receipts across midnight, but bound the lifetime of the auxiliary ledger.
+        connection.execute("CREATE INDEX IF NOT EXISTS paid_reservation_day ON paid_reservations(day)")
+        connection.execute("DELETE FROM paid_reservations WHERE day < date(?, '-2 days')", (day,))
+        if reservation_id is not None and connection.execute(
+                "SELECT 1 FROM paid_reservations WHERE attempt=?", (reservation_id,)).fetchone():
+            return False
+        cap = 0
         if review:
             marker = day + '/self-review'
             if connection.execute('SELECT 1 FROM daily_calls WHERE day=?', (marker,)).fetchone():
@@ -143,16 +207,28 @@ def reserve_paid_call(path, limit, *, review=False, cost=1, leave=0, day=None, v
                 hour TEXT, purpose TEXT, model TEXT, attempts INTEGER, points REAL,
                 settled INTEGER DEFAULT 0, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
                 PRIMARY KEY(hour,purpose,model))''')
-            _check_hour(connection, limit, meter, cost, hourly_leave)
+            cap = _check_hour(connection, limit, meter, cost, leave)
             connection.execute('''INSERT INTO hourly_usage(hour,purpose,model,attempts,points)
                 VALUES (?,?,?,1,?) ON CONFLICT(hour,purpose,model) DO UPDATE SET
                 attempts=attempts+1, points=ROUND(points+excluded.points,2)''', (*meter, cost))
-        connection.execute('INSERT INTO daily_calls(day,calls) VALUES (?,?) '
-                           'ON CONFLICT(day) DO UPDATE SET calls=excluded.calls', (day, round(count + cost, 2)))
+        connection.execute("""INSERT INTO paid_reservations
+            (attempt,day,hour,purpose,model,vision,held,daily_cap,hour_cap,protect)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (reservation_id, day, *(meter or ("", "", "")), vision, held, limit, cap, protect))
+        for key in (day, day + "/vision") if vision else (day,):
+            connection.execute("INSERT INTO daily_calls(day,calls) VALUES (?,?) "
+                               "ON CONFLICT(day) DO UPDATE SET calls=ROUND(calls+excluded.calls,2)",
+                               (key, cost))
+        if cancelled is not None and cancelled.is_set():
+            connection.rollback()
+            return False
         return True
 
 
 async def generate_paid(bot, model, prompt, config, purpose):
+    from gemini_route import passive_turn
+    if passive_turn.get():
+        raise PaidBudgetExhausted("No paid calls on passive turns")
     if model not in PAID_MODELS.get(purpose, ()):
         raise ValueError('Paid Gemini request outside permitted scope')
     if not getattr(bot, 'RESEARCH_PAID_ENABLED', False):
@@ -208,7 +284,17 @@ async def generate_paid(bot, model, prompt, config, purpose):
     elif purpose in ('self-review', 'drawing-prompt', 'text-fallback'):
         options['thinking_config'] = {'thinking_level': 'LOW'}
     request_config = bot.gemini_content_config(**options)
-    if not await asyncio.to_thread(reserve_paid_call, usage, limit, **kwargs):
+    # A cancelled to_thread waiter cannot stop a SQLite worker blocked on a writer.
+    # Check the signal after obtaining the lock, before committing any debit.
+    cancelled = Event()
+    attempt = uuid4().hex
+    try:
+        accepted = await asyncio.to_thread(reserve_paid_call, usage, limit,
+                                           reservation_id=attempt, cancelled=cancelled, **kwargs)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    if not accepted:
         print('[Paid Gemini]: Daily attempt allowance exhausted; no API request sent')
         raise PaidBudgetExhausted('Paid Gemini daily attempt limit or monthly budget reached')
     client = getattr(bot, '_paid_research_client', None)
@@ -222,7 +308,8 @@ async def generate_paid(bot, model, prompt, config, purpose):
     if points > 0 and model != PAID_DRAWING_MODEL:
         try:
             await asyncio.to_thread(settle_text, usage, kwargs['day'], kwargs['cost'], model,
-                                    getattr(response, 'usage_metadata', None), purpose == 'vision', kwargs['meter'])
+                                    getattr(response, 'usage_metadata', None), purpose == 'vision', kwargs['meter'],
+                                    reservation_id=attempt)
         except sqlite3.Error:
             print('[Paid Gemini] Settlement unavailable, retaining reservation')
     return response

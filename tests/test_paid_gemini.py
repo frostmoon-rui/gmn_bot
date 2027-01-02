@@ -148,7 +148,7 @@ class DirectCommandTests(unittest.IsolatedAsyncioTestCase):
         ext.argon_job = AsyncMock()
         def spawn(coro):
             task = asyncio.create_task(coro)
-            self.addAsyncCleanup(asyncio.gather, task)
+            self.addAsyncCleanup(asyncio.wait_for, task, timeout=2)
             return task
         ext.spawn = spawn
         return ext

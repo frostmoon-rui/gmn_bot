@@ -21,7 +21,9 @@ async def finish_progress(socket, kind, recipient):
         return
     ready.set()
     # If the notice was already sent, wait for its receipt before dispatching the result.
-    await asyncio.shield(notice)
+    # Borrow the notice, never propagate a waiter cancellation into the sender.
+    # The owner below drains it, including when this waiter is cancelled.
+    await asyncio.wait({notice})
 
 
 async def with_progress(job, send, *target, delay=PROGRESS_SECONDS):
@@ -48,5 +50,17 @@ async def with_progress(job, send, *target, delay=PROGRESS_SECONDS):
         return await job
     finally:
         _progress.reset(token)
+        ready.set()
         notice.cancel()
-        await asyncio.gather(notice, return_exceptions=True)
+        # asyncio.wait does not cancel the child or create a gathering future.
+        # Repeated cancellation must not interrupt the sender's own cleanup.
+        interrupted = None
+        while not notice.done():
+            try:
+                await asyncio.wait({notice})
+            except asyncio.CancelledError as error:
+                interrupted = error
+        if not notice.cancelled():
+            notice.exception()
+        if interrupted is not None:
+            raise interrupted

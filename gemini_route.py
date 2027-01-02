@@ -36,6 +36,21 @@ def _is_transport_error(error):
     return isinstance(error, (ConnectionError, TimeoutError)) or type(error).__name__ in _TRANSPORT_NAMES
 
 
+async def _bounded(operation, seconds):
+    """Reject late successes from providers that catch timeout cancellation."""
+    task = asyncio.current_task()
+    before = task.cancelling()
+    end = time.monotonic() + seconds
+    try:
+        reply = await asyncio.wait_for(operation, seconds)
+    finally:
+        if task.cancelling() > before:
+            raise asyncio.CancelledError
+    if time.monotonic() > end:
+        raise TimeoutError("Route attempt deadline exceeded")
+    return reply
+
+
 _failures = OrderedDict()
 
 
@@ -177,9 +192,13 @@ class GeminiRoute:
         if any(g in self._probing or self.cooldown.get(g, 0) > time.monotonic() for g in gates):
             return None
         probes = {g for g in gates if g in self.cooldown}
-        self._probing.update(probes)
+        # Leave the single recovery slot for an interactive turn. Do not
+        # acquire anything until all diagnostics have completed successfully.
+        if probes and passive_turn.get():
+            return None
         for gate in probes:
             print(f"[Model circuit] scope={self._label(gate)} state=half-open")
+        self._probing.update(probes)
         return probes
 
     async def _free(self, name, contents, opts, seconds, check, kind):
@@ -204,7 +223,7 @@ class GeminiRoute:
         started = time.monotonic()
         key = name, kind
         try:
-            reply = check(await asyncio.wait_for(self.raw.aio.models.generate_content(
+            reply = check(await _bounded(self.raw.aio.models.generate_content(
                 model=name, contents=contents, config=config), seconds))
         except Exception as error:
             self._record(key, started, error)
@@ -235,12 +254,17 @@ class GeminiRoute:
 
         prompt = text_prompt(contents)
         kind = 'media' if prompt is None else ('json' if structured else 'chat')
-        if opts.get('response_modalities'):
-            return await self._free(model, contents, opts, 7, check, 'generation')
         last_error = None
         is_passive = passive_turn.get()
         free_order = CHAT_PRIMARY_ORDER if model in CHAT_PRIMARY_ORDER else (model,)
         deadline = time.monotonic() + (8 if is_passive else 14 if structured else 20)
+        if mimo_deadline.get() is not None:
+            deadline = min(deadline, mimo_deadline.get())
+        if opts.get('response_modalities'):
+            seconds = min(7, deadline - time.monotonic())
+            if seconds <= 0:
+                raise TimeoutError("Route deadline reached")
+            return await self._free(model, contents, opts, seconds, check, 'generation')
         reserve = 3 if is_passive else 4
 
         async def attempt(name, cap, shared="free"):
@@ -284,38 +308,46 @@ class GeminiRoute:
         paid_prompt = compact_history(contents, prompt) if not structured else prompt
         # A chat pacing refusal must not consume the structured reserve.
         gate = "budget-json" if structured else "budget-chat"
-        if gate in self._paced and self._paced[gate] != meter_key("", "")[0]:
-            self._close(gate)
-            self._paced.pop(gate)
+        if paid_prompt and not is_passive:
+            hour = meter_key("", "")[0]
+            for scope, period in ((gate, hour), ("budget", hour[:10])):
+                if scope in self._paced and self._paced[scope] != period:
+                    self._close(scope)
+                    self._paced.pop(scope)
         paced = gate in self._paced and self.cooldown.get(gate, 0) > time.monotonic()
         if paid_prompt and not is_passive and not paced:
             for paid_model, paid_label in ((HELIUM, 'paid-helium'), (HYDROGEN, 'paid-hydrogen')):
                 paid_key = paid_label, kind
-                seconds = min(7, deadline - time.monotonic() - reserve)
+                hour = meter_key("", "")[0]
+                started = time.monotonic()
+                seconds = min(7, deadline - started - reserve)
                 if seconds < 0.25:
                     break
                 probes = self._claim(paid_key, "budget", gate)
                 if probes is None:
                     continue
-                started = time.monotonic()
                 try:
-                    reply = check(await asyncio.wait_for(generate_paid(
+                    reply = check(await _bounded(generate_paid(
                         self.bot, paid_model, paid_prompt, options, 'text-fallback'), seconds))
                 except HourlyBudgetExhausted as error:
-                    self._close("budget")
                     self._record(paid_key, started, error)
-                    self._paced[gate] = meter_key("", "")[0]
-                    self._open(gate, 60)
+                    if "budget" in probes:
+                        self._close("budget")
+                        self._paced.pop("budget", None)
+                    if hour == meter_key("", "")[0]:
+                        self._paced[gate] = hour
+                        self._open(gate, 60)
                     paced = True
                     break
                 except PaidBudgetExhausted as error:
                     self._record(paid_key, started, error)
-                    self._paced.pop(gate, None)
-                    self._close(gate)
-                    self._open("budget", 60)
+                    if hour[:10] == meter_key("", "")[0][:10]:
+                        self._paced["budget"] = hour[:10]
+                        self._open("budget", 60)
                     break
                 except Exception as error:
                     for probe in probes & {"budget", gate}:
+                        self._paced.pop(probe, None)
                         self._close(probe)
                     self._record(paid_key, started, error)
                     last_error = error
@@ -350,10 +382,16 @@ class GeminiRoute:
             timeout = min(6 if structured else 15, deadline - started)
             if timeout <= 0:
                 raise TimeoutError("Route deadline reached")
-            previous_deadline = mimo_deadline.set(started + timeout)
+            attempt_end = min(deadline, started + timeout)
             try:
-                answer = await asyncio.wait_for(
-                    self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), timeout)
+                previous_deadline = mimo_deadline.set(attempt_end)
+                try:
+                    answer = await _bounded(
+                        self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), timeout)
+                finally:
+                    mimo_deadline.reset(previous_deadline)
+                if time.monotonic() > attempt_end:
+                    raise TimeoutError("Late fallback response")
                 result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
             except (Exception, asyncio.CancelledError) as error:
                 self._record(('mimo', kind), started, error)
@@ -365,5 +403,3 @@ class GeminiRoute:
             else:
                 self._record(('mimo', kind), started)
                 return result
-            finally:
-                mimo_deadline.reset(previous_deadline)

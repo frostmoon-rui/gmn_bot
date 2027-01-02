@@ -829,7 +829,7 @@ class EnglishExtensionTests(unittest.IsolatedAsyncioTestCase):
         ext.search_job = AsyncMock()
         def spawn(coro):
             task = asyncio.create_task(coro)
-            self.addAsyncCleanup(asyncio.gather, task)
+            self.addAsyncCleanup(asyncio.wait_for, task, timeout=2)
             return task
         ext.spawn = spawn
         for command, model in (('ask assistant', 'gemini-research'), ('search', 'mimo-v2.6-flash')):
