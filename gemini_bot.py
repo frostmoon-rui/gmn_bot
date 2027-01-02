@@ -3187,7 +3187,6 @@ async def main():
         extensions.spawn(autonomy_bridge.outreach_loop(lambda: active_ws, outreach_allowed, deliver_outreach))
 
     extensions.spawn(background_periodic_monitor(lambda: active_ws))
-    extensions.spawn(extensions.earthquake_monitor())
     if MASTER_QQ:
         from daily_report import daily_report_loop
 

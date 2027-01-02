@@ -142,12 +142,12 @@ class CmaParserAndMatchTests(unittest.TestCase):
             drawn_texts.index('Daily forecast'),
         )
 
-    def test_main_keeps_earthquake_monitor_and_omits_proactive_weather_alert_push(self):
+    def test_main_omits_proactive_weather_and_earthquake_monitors(self):
         source = Path(__file__).resolve().parents[1] / 'gemini_bot.py'
         tree = ast.parse(source.read_text(encoding='utf-8'))
         main_fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'main')
         attrs = {node.attr for node in ast.walk(main_fn) if isinstance(node, ast.Attribute)}
-        self.assertIn('earthquake_monitor', attrs)
+        self.assertNotIn('earthquake_monitor', attrs)
         self.assertNotIn('weather_alert_monitor', attrs)
 
     def test_is_china_event_classification(self):
