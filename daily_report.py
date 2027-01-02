@@ -248,14 +248,41 @@ def _collect_log_stats(base_dir: Path, day: str) -> dict:
 
 
 def _collect_paid_stats(base_dir: Path, day: str) -> dict:
-    month_prefix = day[:7] + "-%"
     daily_limit = _read_setting(base_dir, "GEMINI_PAID_DAILY_POINTS", 0)
-    out = {"today": 0.0, "limit": daily_limit, "month": 0.0, "month_limit": 2250, "by_purpose": {}}
+    raw_billing_day = _read_setting(base_dir, "GEMINI_PAID_BILLING_DAY", 13)
+    billing_day = 13
+    if not isinstance(raw_billing_day, bool):
+        try:
+            candidate = int(raw_billing_day)
+            if 1 <= candidate <= 28:
+                billing_day = candidate
+        except (TypeError, ValueError):
+            pass
     try:
-        from paid_gemini import MONTH_POINTS
-        out["month_limit"] = MONTH_POINTS
+        from paid_gemini import MONTH_POINTS, billing_cycle_bounds
+        month_limit = MONTH_POINTS
+        cycle_start, cycle_end = billing_cycle_bounds(day, billing_day)
     except Exception:
-        pass
+        month_limit = 2250
+        parsed = datetime.strptime(day, "%Y-%m-%d").date()
+        if parsed.day >= billing_day:
+            sy, sm = parsed.year, parsed.month
+        elif parsed.month == 1:
+            sy, sm = parsed.year - 1, 12
+        else:
+            sy, sm = parsed.year, parsed.month - 1
+        ey, em = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
+        cycle_start, cycle_end = f"{sy:04d}-{sm:02d}-{billing_day:02d}", f"{ey:04d}-{em:02d}-{billing_day:02d}"
+    out = {
+        "today": 0.0,
+        "limit": daily_limit,
+        "month": 0.0,
+        "month_limit": month_limit,
+        "billing_day": billing_day,
+        "cycle_start": cycle_start,
+        "cycle_end": cycle_end,
+        "by_purpose": {},
+    }
     db_path = base_dir / "paid_gemini_usage.sqlite3"
     if not db_path.is_file():
         return out
@@ -264,8 +291,8 @@ def _collect_paid_stats(base_dir: Path, day: str) -> dict:
             row = conn.execute("SELECT calls FROM daily_calls WHERE day=?", (day,)).fetchone()
             out["today"] = float(row[0]) if row else 0.0
             mrow = conn.execute(
-                "SELECT COALESCE(SUM(calls), 0) FROM daily_calls WHERE day LIKE ? AND length(day)=10",
-                (month_prefix,),
+                "SELECT COALESCE(SUM(calls), 0) FROM daily_calls WHERE length(day)=10 AND day >= ? AND day < ?",
+                (cycle_start, cycle_end),
             ).fetchone()
             out["month"] = float(mrow[0]) if mrow else 0.0
             try:
@@ -600,7 +627,7 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         "",
         "[Paid Budget]",
         f"- Today: {paid['today']:.2f} / {paid['limit']} pts",
-        f"- Month: {paid['month']:.2f} / {paid['month_limit']} pts",
+        f"- Billing month (since {paid['cycle_start']}): {paid['month']:.2f} / {paid['month_limit']} pts",
     ]
     if paid["by_purpose"]:
         for key, (attempts, pts) in sorted(paid["by_purpose"].items()):

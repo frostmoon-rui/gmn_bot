@@ -1,6 +1,6 @@
 # Gemini media and social decisions
 
-Configure GEMINI_RESEARCH_PAID_API_KEY and a positive GEMINI_PAID_DAILY_POINTS in private settings. Keep GEMINI_PAID_DAILY_CALL_LIMIT positive to enable paid calls. Points are local attempt weights, not a currency limit. The ledger uses Shanghai calendar days and caps reservations at 2,250 points per calendar month. At 450 points per USD this targets a monthly spend of USD 5. Other projects and keys are outside this ledger.
+Configure GEMINI_RESEARCH_PAID_API_KEY and a positive GEMINI_PAID_DAILY_POINTS in private settings. Keep GEMINI_PAID_DAILY_CALL_LIMIT positive to enable paid calls. Points are local attempt weights, not a currency limit. The ledger uses Shanghai calendar days and caps reservations at 2,250 points per billing month (resetting on day 13 of each Shanghai month by default; configurable 1-28 via GEMINI_PAID_BILLING_DAY). At 450 points per USD this targets a monthly spend of USD 5. Other projects and keys are outside this ledger.
 
 - Reply to an audio or video attachment with `transcribe` (up to ten minutes). Audio is normalized locally and sent to Gemini Transcribe 1. Each started minute costs 2.5 points.
 - Send `generate video 5s a drifting cloud` with optional image reply. Omni 1.2 Flash costs 16 points per second at 360p. The default is five seconds, with a range of three to six seconds.

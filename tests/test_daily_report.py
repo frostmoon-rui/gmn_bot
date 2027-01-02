@@ -93,6 +93,25 @@ class DailyReportTests(unittest.TestCase):
             self.assertIn("Exits: 1", report)
             self.assertIn("ok 1 | cache 1", report)
 
+    def test_paid_stats_follow_13th_billing_cycle(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paid_db = root / "paid_gemini_usage.sqlite3"
+            with closing(sqlite3.connect(paid_db)) as conn:
+                conn.execute("CREATE TABLE daily_calls (day TEXT PRIMARY KEY, calls REAL)")
+                conn.execute("INSERT INTO daily_calls VALUES ('2026-12-12', 99.0)")
+                conn.execute("INSERT INTO daily_calls VALUES ('2026-12-13', 10.5)")
+                conn.execute("INSERT INTO daily_calls VALUES ('2026-12-31', 20.25)")
+                conn.execute("INSERT INTO daily_calls VALUES ('2027-01-02', 5.25)")
+                conn.execute("INSERT INTO daily_calls VALUES ('2027-01-02/vision', 3.0)")
+                conn.commit()
+            stats = daily_report._collect_paid_stats(root, "2027-01-02")
+            self.assertEqual(stats["billing_day"], 13)
+            self.assertEqual(stats["cycle_start"], "2026-12-13")
+            self.assertEqual(stats["cycle_end"], "2027-01-13")
+            self.assertAlmostEqual(stats["today"], 5.25)
+            self.assertAlmostEqual(stats["month"], 36.0)
+
     def test_daily_send_marker_prevents_duplicates(self):
         with TemporaryDirectory() as tmp:
             marker = Path(tmp) / "state.json"

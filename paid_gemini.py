@@ -18,6 +18,7 @@ IMAGE_POINTS = IMAGE_COSTS['1K']
 MONTH_USD = 5
 BUDGET_POINTS_PER_USD = 450
 MONTH_POINTS = MONTH_USD * BUDGET_POINTS_PER_USD
+BILLING_CYCLE_DAY = 13
 
 
 class PaidBudgetExhausted(RuntimeError):
@@ -62,14 +63,48 @@ def _check_hour(db, limit, meter, cost, leave):
     return units
 
 
+def billing_cycle_day(default=BILLING_CYCLE_DAY):
+    """Return the Shanghai calendar day (1-28) on which each billing month resets."""
+    raw = setting("GEMINI_PAID_BILLING_DAY", default)
+    if isinstance(raw, bool):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if 1 <= value <= 28 else default
+
+
+def billing_cycle_bounds(day, reset_day=None):
+    """Return [start_iso, next_start_iso) bounds for the billing cycle containing `day`."""
+    anchor = billing_cycle_day() if reset_day is None else reset_day
+    if not (isinstance(anchor, int) and not isinstance(anchor, bool) and 1 <= anchor <= 28):
+        anchor = BILLING_CYCLE_DAY
+    parsed = datetime.strptime(day, "%Y-%m-%d").date()
+    if parsed.day >= anchor:
+        start_y, start_m = parsed.year, parsed.month
+    elif parsed.month == 1:
+        start_y, start_m = parsed.year - 1, 12
+    else:
+        start_y, start_m = parsed.year, parsed.month - 1
+    if start_m == 12:
+        end_y, end_m = start_y + 1, 1
+    else:
+        end_y, end_m = start_y, start_m + 1
+    return f"{start_y:04d}-{start_m:02d}-{anchor:02d}", f"{end_y:04d}-{end_m:02d}-{anchor:02d}"
+
+
 def _daily_room(db, day, limit, protect):
     def balance(key):
         row = db.execute("SELECT calls FROM daily_calls WHERE day=?", (key,)).fetchone()
         return _units(row[0]) if row else 0
 
     hold = max(0, _units(vision_reserve(limit)) - balance(day + "/vision")) if protect else 0
+    cycle_start, cycle_end = billing_cycle_bounds(day)
     month = db.execute(
-        "SELECT calls FROM daily_calls WHERE day LIKE ? AND length(day)=10", (day[:7] + '-%',))
+        "SELECT calls FROM daily_calls WHERE length(day)=10 AND day >= ? AND day < ?",
+        (cycle_start, cycle_end),
+    )
     return min(int(Decimal(str(limit)) * 100) - balance(day),
                MONTH_POINTS * 100 - sum(_units(row[0]) for row in month)) - hold
 
