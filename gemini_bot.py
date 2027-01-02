@@ -246,7 +246,7 @@ if TARGET_PROXY:
     os.environ["HTTPS_PROXY"] = TARGET_PROXY
     os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
 
-from gemini_route import GeminiRoute
+from gemini_route import GeminiRoute, mimo_deadline
 client = GeminiRoute(genai.Client(api_key=GEMINI_API_KEY), sys.modules[__name__])
 AVAILABLE_CHAT_MODELS = []
 AVAILABLE_ORGANIZER_MODELS = []
@@ -769,7 +769,13 @@ async def call_mimo_direct_question(question: str, model_name: str = None) -> st
             {"http": TARGET_PROXY, "https": TARGET_PROXY}
         ) if TARGET_PROXY else urllib.request.ProxyHandler({})
         opener = urllib.request.build_opener(proxy_handler)
-        with opener.open(request, timeout=600 if payload['model'] == 'mimo-v2.6-pro' else 150) as response:
+        timeout = 600 if payload['model'] == 'mimo-v2.6-pro' else 150
+        deadline = mimo_deadline.get()
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("Route deadline reached before dispatch")
+        with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
     response_data = await asyncio.to_thread(_request)

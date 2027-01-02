@@ -6,11 +6,34 @@ from contextvars import ContextVar
 from collections import Counter, OrderedDict
 from model_catalogs import FLASH_RESERVE, flash_candidates
 from types import SimpleNamespace
+from urllib.error import URLError
 
 HELIUM = 'gemini-helium'
 HYDROGEN = 'gemini-4-hydrogen'
 NEON = 'gemini-4-neon'
 CHAT_PRIMARY_ORDER = (HELIUM, HYDROGEN)
+
+
+mimo_deadline = ContextVar("mimo_deadline", default=None)
+_TRANSPORT_NAMES = frozenset({
+    "ServerDisconnectedError", "ClientConnectorError", "ClientOSError",
+    "RemoteProtocolError", "ReadError", "ConnectError", "ConnectTimeout",
+    "ReadTimeout", "PoolTimeout", "ProtocolError", "ServerTimeoutError",
+})
+
+
+def _is_transport_error(error):
+    """Classify transport failures without inspecting potentially private messages."""
+    if isinstance(error, (asyncio.CancelledError, ValueError, FileNotFoundError, PermissionError)):
+        return False
+    for obj in (error, getattr(error, "response", None)):
+        for field in ("code", "status_code", "status"):
+            if str(getattr(obj, field, "")).isdigit():
+                return False  # HTTP responses have a separate status policy.
+    if isinstance(error, URLError):
+        reason = error.reason
+        return isinstance(reason, (ConnectionError, TimeoutError)) or type(reason).__name__ in _TRANSPORT_NAMES
+    return isinstance(error, (ConnectionError, TimeoutError)) or type(error).__name__ in _TRANSPORT_NAMES
 
 
 _failures = OrderedDict()
@@ -117,7 +140,7 @@ class GeminiRoute:
         if str(code) == "429":
             self.quota_limited.add(key)
             base = 120
-        elif (str(code).isdigit() and 500 <= int(code) < 600) or isinstance(error, TimeoutError):
+        elif (str(code).isdigit() and 500 <= int(code) < 600) or _is_transport_error(error):
             base = 45
         elif name in FLASH_RESERVE and str(code) in ("403", "404"):
             self._open(key, 600)
@@ -322,16 +345,25 @@ class GeminiRoute:
         if not isinstance(system, str):
             raise ValueError('Unsupported system instruction')
         request = system + ('\nReturn JSON only.' if structured else '') + '\n' + prompt
-        started = time.monotonic()
-        try:
-            mimo_timeout = min(6 if structured else 15, deadline - started)
-            if mimo_timeout <= 0:
+        for attempt_no in range(2):
+            started = time.monotonic()
+            timeout = min(6 if structured else 15, deadline - started)
+            if timeout <= 0:
                 raise TimeoutError("Route deadline reached")
-            answer = await asyncio.wait_for(
-                self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), mimo_timeout)
-            result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
-        except Exception as error:
-            self._record(('mimo', kind), started, error)
-            raise
-        self._record(('mimo', kind), started)
-        return result
+            previous_deadline = mimo_deadline.set(started + timeout)
+            try:
+                answer = await asyncio.wait_for(
+                    self.bot.call_mimo_direct_question(request, 'mimo-v2.6-flash'), timeout)
+                result = check(SimpleNamespace(text=answer, candidates=[], provider='mimo'))
+            except (Exception, asyncio.CancelledError) as error:
+                self._record(('mimo', kind), started, error)
+                if attempt_no or not _is_transport_error(error) or deadline - time.monotonic() < 2.25:
+                    raise
+                await asyncio.sleep(.25)
+                if deadline - time.monotonic() < 2:
+                    raise
+            else:
+                self._record(('mimo', kind), started)
+                return result
+            finally:
+                mimo_deadline.reset(previous_deadline)

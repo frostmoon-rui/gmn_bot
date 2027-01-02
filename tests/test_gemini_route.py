@@ -282,3 +282,74 @@ class FailoverTests(unittest.IsolatedAsyncioTestCase):
         reply = await route.generate_content(model=HELIUM, contents='chat')
         self.assertEqual(reply.text, 'ready')
         self.assertNotIn('free', route.cooldown)
+
+
+    def test_transport_circuit_and_log_contract(self):
+        route = self.route()
+        fault = type("ServerDisconnectedError", (Exception,), {})()
+        with patch("gemini_route.time", NS(monotonic=lambda: 10)), patch("builtins.print") as log:
+            route._record((HELIUM, "chat"), 9, fault)
+            self.assertEqual(route.cooldown[HELIUM, "chat"], 55)
+            route._record((HYDROGEN, "json"), 9, fault)
+            self.assertEqual(route.cooldown["free"], 55)
+            log.assert_any_call("[Model route]", HELIUM, "chat", "ServerDisconnectedError", None, 1000, "ms")
+            log.assert_any_call("[Model circuit] scope=free state=open seconds=45")
+            for _ in range(3):
+                route._record(("mimo", "chat"), 9, fault)
+            self.assertNotIn(("mimo", "chat"), route.cooldown)
+
+    def test_transport_exclusions(self):
+        import json
+        from urllib.error import URLError
+        from gemini_route import _is_transport_error
+        route = self.route()
+        http = ConnectionError()
+        http.status_code = 400
+        for error in (http, ValueError(), asyncio.CancelledError(), PermissionError(),
+                      FileNotFoundError(), json.JSONDecodeError("invalid", "", 0)):
+            self.assertFalse(_is_transport_error(error))
+            route._record((HELIUM, "chat"), 0, error)
+        self.assertFalse(route.cooldown)
+        self.assertTrue(_is_transport_error(URLError(ConnectionResetError())))
+        for name in ("ClientConnectorError", "ClientOSError", "RemoteProtocolError", "ReadError",
+                     "ConnectError", "ConnectTimeout", "ReadTimeout", "PoolTimeout", "ProtocolError"):
+            self.assertTrue(_is_transport_error(type(name, (Exception,), {})()))
+
+    async def test_mimo_retry_and_stop(self):
+        from gemini_route import mimo_deadline
+        for failure in (TimeoutError(), ConnectionResetError()):
+            route = self.route(Busy(), Busy())
+            self.bot.call_mimo_direct_question.side_effect = [failure, "ok"]
+            with patch("paid_gemini.generate_paid", side_effect=PaidBudgetExhausted()), patch(
+                    "gemini_route.asyncio.sleep", new_callable=AsyncMock) as sleep:
+                result = await route.generate_content(model=HELIUM, contents="hello")
+            self.assertEqual(result.text, "ok")
+            sleep.assert_awaited_once_with(.25)
+            self.assertEqual(route.stats["mimo", "chat", type(failure).__name__], 1)
+            self.assertEqual(route.stats["mimo", "chat", "ok"], 1)
+            self.assertIsNone(mimo_deadline.get())
+
+    async def test_no_replay_on_invalid_output_or_cancellation(self):
+        for value, expected in (("", ValueError), ("{", ValueError), (ValueError(), ValueError),
+                                (asyncio.CancelledError(), asyncio.CancelledError)):
+            route = self.route(Busy(), Busy())
+            self.bot.call_mimo_direct_question.side_effect = [value]
+            with patch("paid_gemini.generate_paid", side_effect=PaidBudgetExhausted()), self.assertRaises(expected):
+                await route.generate_content(model=HELIUM, contents="hello",
+                                             config={"response_mime_type": "application/json"})
+            self.bot.call_mimo_direct_question.assert_awaited_once()
+
+    async def test_mimo_remaining_budget_and_retry_cap(self):
+        for elapsed, attempts in ((17.76, 1), (0, 2)):
+            route = self.route(Busy(), Busy())
+            now = 0
+            async def disconnect(*args):
+                nonlocal now
+                now += elapsed
+                raise ConnectionError()
+            self.bot.call_mimo_direct_question.side_effect = disconnect
+            with patch("paid_gemini.generate_paid", side_effect=PaidBudgetExhausted()), patch(
+                    "gemini_route.time", NS(monotonic=lambda: now)), self.assertRaises(ConnectionError):
+                await route.generate_content(model=HELIUM, contents="hello")
+            self.assertEqual(self.bot.call_mimo_direct_question.await_count, attempts)
+            self.assertNotIn(("mimo", "chat"), route.cooldown)
