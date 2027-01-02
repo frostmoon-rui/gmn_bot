@@ -231,6 +231,15 @@ QQ_LOGIN_LABEL = re.compile(r'^(?:\u767b\u5f55|log in|sign in)$', re.I)
 QQ_AUTH_COOKIES = {'uin', 'skey', 'p_skey', 'qqmusic_key', 'qm_keyst', 'music_key'}
 
 
+def _login_nav_timeout_ms():
+    default = 18000 if sys.platform.startswith('linux') else 10000
+    try:
+        value = int(os.environ.get('GMN_QQMUSIC_NAV_TIMEOUT_MS', default))
+    except ValueError:
+        return default
+    return max(8000, min(value, 30000))
+
+
 def _player_login_status(page, context):
     from playwright.sync_api import TimeoutError as BrowserTimeout
 
@@ -251,7 +260,7 @@ def _player_login_status(page, context):
 
     page.on('requestfailed', observe_failure)
     page.on('response', observe_response)
-    response = page.goto(QQ_PLAYER_PAGE, wait_until='domcontentloaded', timeout=18000)
+    response = page.goto(QQ_PLAYER_PAGE, wait_until='domcontentloaded', timeout=_login_nav_timeout_ms())
     if not response or not response.ok or not QQ_PLAYER_URL.fullmatch(page.url):
         return 'unknown'
 
@@ -346,7 +355,7 @@ def _recover_login(page, context, expected):
         if before is None or before > now + 12 * 3600:
             return status
         # Give the official homepage a chance to renew the session server-side.
-        response = page.goto('https://y.qq.com/', wait_until='domcontentloaded', timeout=9000)
+        response = page.goto('https://y.qq.com/', wait_until='domcontentloaded', timeout=_login_nav_timeout_ms())
         if not response or not response.ok:
             return 'unknown'
         page.wait_for_timeout(2500)

@@ -11,11 +11,23 @@ import re
 import sqlite3
 import subprocess
 
+from model_catalogs import FLASH_RESERVE
+
 BEIJING = timezone(timedelta(hours=8))
 REPORT_HOUR = 22
 REPORT_MINUTE = 30
 STATE_FILENAME = "logs/daily_report_state.json"
 
+_ROUTE_NAMES = frozenset(FLASH_RESERVE) | {
+    "gemini-helium", "gemini-4-hydrogen", "gemini-4-neon", "mimo", "paid-helium", "paid-hydrogen",
+}
+_OPEN_RE = re.compile(r"\[Model circuit\] scope=[\w./:-]+ state=open(?: seconds=\d+)?", re.ASCII)
+_DISCONNECTS = frozenset({
+    "ServerDisconnectedError", "URLError", "ConnectionResetError", "ConnectionError",
+    "ConnectionAbortedError", "ConnectionRefusedError", "BrokenPipeError",
+    "ClientConnectorError", "ClientOSError", "RemoteProtocolError", "ReadError",
+    "ConnectError", "ProtocolError",
+})
 _ROUTE_RE = re.compile(r"^\[Model route\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+ms$")
 
 
@@ -150,6 +162,8 @@ def _collect_log_stats(base_dir: Path, day: str) -> dict:
     startup_dir = base_dir / "logs" / "startup"
     stats = {
         "log_files": 0,
+        "circuit_open": 0,
+        "transport_errors": 0,
         "routes": defaultdict(Counter),
         "route_ok_ms": defaultdict(list),
         "fallbacks": Counter(),
@@ -174,16 +188,30 @@ def _collect_log_stats(base_dir: Path, day: str) -> dict:
             continue
         stats["log_files"] += 1
         for line in text.splitlines():
+            if _OPEN_RE.fullmatch(line.strip()):
+                stats["circuit_open"] += 1
+                continue
             m = _ROUTE_RE.match(line.strip())
             if m:
                 model, _kind, status, code, ms_str = m.groups()
+                if status not in _DISCONNECTS and status not in {
+                    "ok", "TimeoutError", "ReadTimeout", "ConnectTimeout", "PoolTimeout",
+                    "ServerTimeoutError", "ClientError", "ServerError", "HTTPError", "ValueError",
+                    "RuntimeError", "PaidBudgetExhausted", "HourlyBudgetExhausted", "JSONDecodeError",
+                }:
+                    status = "other"
+                if not re.fullmatch(r"[1-5][0-9]{2}", code):
+                    code = "None"
+                if status in _DISCONNECTS:
+                    stats["transport_errors"] += 1
                 label = status if status == "ok" else (f"{status}({code})" if code != "None" else status)
                 stats["routes"][model][label] += 1
                 if status == "ok":
                     stats["route_ok_ms"][model].append(int(ms_str))
                 continue
             if line.startswith("[Chat fallback]"):
-                stats["fallbacks"][line.removeprefix("[Chat fallback]").strip() or "unknown"] += 1
+                target = line.removeprefix("[Chat fallback]").strip()
+                stats["fallbacks"][target if target in _ROUTE_NAMES else "unknown"] += 1
             elif line.startswith(("[Vision succeeded]", "[识图成功]")):
                 stats["vision_ok"] += 1
             elif line.startswith(("[Vision file hit]", "[Vision pixel reuse]", "[识图缓存命中]")):
@@ -552,13 +580,16 @@ def build_daily_report(base_dir: Path | str, *, day: str | None = None, now: dat
         "",
         "[Model Routes]",
     ]
+    if logs["circuit_open"] or logs["transport_errors"]:
+        lines.append(f"- Circuit opens: {logs['circuit_open']} | Transport errors: {logs['transport_errors']}")
     if logs["routes"]:
         for model in sorted(logs["routes"]):
             counts = logs["routes"][model]
             detail = ", ".join(f"{k}:{v}" for k, v in counts.most_common())
             ok_times = logs["route_ok_ms"].get(model)
             avg = f" | avg ok {round(sum(ok_times) / len(ok_times))}ms" if ok_times else ""
-            lines.append(f"- {model}: {detail}{avg}")
+            name = model if model in _ROUTE_NAMES else "other"
+            lines.append(f"- {name}: {detail}{avg}")
     else:
         lines.append("- No model route records today")
     if logs["fallbacks"]:

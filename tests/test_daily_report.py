@@ -11,6 +11,29 @@ import daily_report
 
 
 class DailyReportTests(unittest.TestCase):
+    def test_transport_and_circuit_totals(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            startup = root / "logs" / "startup"
+            startup.mkdir(parents=True)
+            lines = [
+                "[Model circuit] scope=private-scope/chat state=open seconds=45",
+                "[Model circuit] scope=free state=open",
+                "[Model circuit] scope=free state=half-open",
+                "[Model circuit] scope=free state=recovered",
+                "[Model circuit] scope=free state=open extra-data",
+                "[Model route] extra-data chat extra-data extra-data 25 ms",
+                "[Chat fallback] extra-data",
+            ]
+            lines.extend(f"[Model route] mimo chat {error} None 25 ms" for error in (
+                "ServerDisconnectedError", "URLError", "ConnectionResetError", "TimeoutError"))
+            day = "2026-12-19"
+            (startup / f"bot-{day.replace('-', '')}-test.out.log").write_text("\n".join(lines), encoding="utf8")
+            report = daily_report.build_daily_report(root, day=day)
+            self.assertIn("Circuit opens: 2 | Transport errors: 3", report)
+            self.assertNotIn("private-scope", report)
+            self.assertNotIn("extra-data", report)
+
     def test_seconds_until_next_report(self):
         before = datetime(2026, 12, 19, 22, 0, 0, tzinfo=daily_report.BEIJING)
         self.assertEqual(round(daily_report.seconds_until_next_report(before)), 1800)

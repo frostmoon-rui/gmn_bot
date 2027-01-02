@@ -62,6 +62,31 @@ class Startup(unittest.TestCase):
                     os.environ, GMN_QQMUSIC_CHECK_TIMEOUT_MS=raw):
                 self.assertEqual(music._login_launch_timeout_ms(), expected)
 
+    def test_navigation_limits(self):
+        for platform, raw, expected in [
+            ("linux", None, 18000), ("win32", None, 10000),
+            ("darwin", "invalid", 10000), ("linux", "0", 8000),
+            ("linux", "99999", 30000),
+        ]:
+            with patch.object(sys, "platform", platform), patch.dict(os.environ):
+                key = "GMN_QQMUSIC_NAV_TIMEOUT_MS"
+                if raw is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = raw
+                self.assertEqual(music._login_nav_timeout_ms(), expected)
+
+    def test_renewal_and_player_share_navigation_limit(self):
+        page, context = MagicMock(), MagicMock()
+        context.cookies.return_value = [{"name": "qm_keyst", "expires": 1}]
+        page.goto.return_value = None
+        with patch.dict(os.environ, GMN_QQMUSIC_NAV_TIMEOUT_MS="35000"), \
+                patch.dict(sys.modules, {"playwright.sync_api": MagicMock()}):
+            self.assertEqual(music._player_login_status(page, context), "unknown")
+            with patch.object(music, "_player_login_status", return_value="signed_in"):
+                self.assertEqual(music._recover_login(page, context, None), "unknown")
+        self.assertEqual([c.kwargs["timeout"] for c in page.goto.call_args_list], [30000, 30000])
+
     def test_timeout_cleanup(self):
         api = MagicMock()
         launch = api.sync_playwright.return_value.__enter__.return_value.chromium.launch_persistent_context
