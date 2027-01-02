@@ -776,6 +776,10 @@ class MainTests(unittest.IsolatedAsyncioTestCase):
                 self.skipTest('Install the optional package to test enabled main startup')
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        # Cleanups run LIFO. Cancelling a to_thread waiter does not stop
+        # its SQLite worker. Join this test's isolated executor before
+        # Windows unlinks the database, after the producers stop below.
+        self.addAsyncCleanup(asyncio.get_running_loop().shutdown_default_executor)
         scope['__file__'] = str(Path(temporary.name) / 'gemini_bot.py')
         settings = {'GROUP_CHAT_ACCOUNT': '999'}
         if configured is not None:

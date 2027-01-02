@@ -232,3 +232,12 @@ publication step. Optional local settings are `AUTO_EVOLUTION_RUNNER`,
 `AUTO_EVOLUTION_AGY_EXE`, `AUTO_EVOLUTION_PLANNER_MODEL`, `AUTO_EVOLUTION_MODEL`
 and `AUTO_EVOLUTION_NOTICE_CONFIG` for explicit launcher, Antigravity CLI,
 driver model, executor model and notification configuration paths.
+
+## Local paid points
+
+`GEMINI_PAID_BILLING_DAY` sets the monthly reset at midnight in Shanghai
+(day 1 through 28, default and invalid-value fallback 13).
+`GEMINI_PAID_HOURLY_POINTS` defaults to `"auto"` (40% of daily points each
+Beijing clock hour). A positive value fixes the hourly cap and 0 disables
+only that cap. The last 10% is reserved for priority work.
+See [the ledger guide](GEMINI_MEDIA.md) for settlement and pricing details.

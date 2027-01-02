@@ -4,10 +4,28 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
-from paid_gemini import billing_cycle_bounds, reserve_paid_call, text_points, settle_text
+from paid_gemini import billing_cycle_day, billing_cycle_bounds, reserve_paid_call, text_points, settle_text
 
 
 class Points(unittest.TestCase):
+    def test_invalid_billing_anchor(self):
+        for value in (0, 29, -1, "abc", True):
+            with self.subTest(value=value), patch("paid_gemini.setting", return_value=value):
+                self.assertEqual(billing_cycle_day(), 13)
+                self.assertEqual(billing_cycle_bounds("2027-02-12"), ("2027-01-13", "2027-02-13"))
+
+    def test_short_month_boundaries(self):
+        with patch("paid_gemini.setting", return_value=13):
+            for year in (2027, 2028):
+                for month, day, start in ((2, 12, 1), (2, 13, 2), (3, 12, 2), (3, 13, 3)):
+                    current = date(year, month, day).isoformat()
+                    with self.subTest(current=current):
+                        self.assertEqual(billing_cycle_bounds(current),
+                                         (date(year, start, 13).isoformat(),
+                                          date(year, start + 1, 13).isoformat()))
+            self.assertEqual(billing_cycle_bounds("2028-02-29"), ("2028-02-13", "2028-03-13"))
+
+
     def test_billing_cycle_bounds_default_13th(self):
         self.assertEqual(billing_cycle_bounds('2026-12-12'), ('2026-11-13', '2026-12-13'))
         self.assertEqual(billing_cycle_bounds('2026-12-13'), ('2026-12-13', '2027-01-13'))
